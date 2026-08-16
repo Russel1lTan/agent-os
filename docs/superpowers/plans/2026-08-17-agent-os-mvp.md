@@ -279,25 +279,25 @@ git commit -m "feat: add token-budgeted memory retrieval"
 - Produces: `AgentRepository`, `TeamRepository`, `RunRepository`, `MemoryRepository`, and `QueueRepository` ports.
 - Produces SQL functions: `claim_queue_item(worker_id text, lease_seconds int)` and `transition_run(run_id uuid, expected_version int, next_status text, event jsonb)`.
 
-- [ ] **Step 1: Write pgTAP tests before the migration**
+- [x] **Step 1: Write pgTAP tests before the migration**
 
 Assert required tables exist, foreign keys prevent orphan members, exactly one Coordinator is enforced by a deferred constraint trigger, RLS blocks a second authenticated user, archived definitions retain run snapshots, only one worker can claim a queue item, expired leases are reclaimable, and stale run versions cannot transition.
 
-- [ ] **Step 2: Run database tests and confirm schema failure**
+- [x] **Step 2: Run database tests and confirm schema failure**
 
 Run: `npx supabase start && npx supabase test db`  
 Expected: FAIL because the application tables and functions do not exist. If Docker is unavailable, record this environment blocker and continue only with SQL static review until Docker is installed.
 
-- [ ] **Step 3: Implement migration, policies, functions, and deterministic seed**
+- [x] **Step 3: Implement migration, policies, functions, and deterministic seed**
 
 Use UUID primary keys, `timestamptz`, JSONB snapshots, explicit checks for statuses and budget percentages, append-only protection on `run_events`, `(owner_id, id)` ownership indexes, queue indexes on `(status, available_at)`, and unique idempotency keys. RLS policies use `(select auth.uid()) = owner_id`. Worker functions are restricted to `service_role`.
 
-- [ ] **Step 4: Run reset, pgTAP, and database lint**
+- [x] **Step 4: Run reset, pgTAP, and database lint**
 
 Run: `npx supabase db reset && npx supabase test db && npx supabase db lint --level warning`  
 Expected: PASS with zero warnings from application objects.
 
-- [ ] **Step 5: Commit the durable schema**
+- [x] **Step 5: Commit the durable schema**
 
 ```bash
 git add supabase packages/persistence
