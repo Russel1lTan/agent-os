@@ -73,7 +73,7 @@ tests/e2e/                    Playwright product workflows
 - Produces: `RunStatus`, `RunAction`, `RunState`, `transitionRun(state, action): RunState`.
 - Produces: terminal-state and active-state predicates used by worker and UI tasks.
 
-- [ ] **Step 1: Create the workspace manifests and a failing state-machine test**
+- [x] **Step 1: Create the workspace manifests and a failing state-machine test**
 
 ```ts
 import { describe, expect, it } from "vitest";
@@ -99,12 +99,12 @@ describe("transitionRun", () => {
 });
 ```
 
-- [ ] **Step 2: Install dependencies and verify the focused test fails**
+- [x] **Step 2: Install dependencies and verify the focused test fails**
 
 Run: `npm install && npm test -- --run packages/domain/src/run.test.ts`  
 Expected: FAIL because `./run` does not exist.
 
-- [ ] **Step 3: Implement the typed transition table**
+- [x] **Step 3: Implement the typed transition table**
 
 ```ts
 export type RunStatus =
@@ -135,12 +135,12 @@ const transitions: Record<RunAction["type"], readonly RunStatus[]> = {
 
 Map actions to target states in `transitionRun`, reject sources outside the table, and increment `version` exactly once.
 
-- [ ] **Step 4: Run domain tests and type checking**
+- [x] **Step 4: Run domain tests and type checking**
 
 Run: `npm test -- --run packages/domain/src/run.test.ts && npm run typecheck`  
 Expected: both commands PASS.
 
-- [ ] **Step 5: Commit the foundation**
+- [x] **Step 5: Commit the foundation**
 
 ```bash
 git add package.json package-lock.json tsconfig.base.json vitest.workspace.ts packages/domain
@@ -164,7 +164,7 @@ git commit -m "feat: add run state machine foundation"
 - Produces: `Agent`, `Skill`, `Team`, `TeamMember`, `RunSnapshot` schemas and inferred types.
 - Produces: `validateTeam(team, agents): Team` and `createRunSnapshot(input): Readonly<RunSnapshot>`.
 
-- [ ] **Step 1: Write failing tests for Coordinator membership and snapshot isolation**
+- [x] **Step 1: Write failing tests for Coordinator membership and snapshot isolation**
 
 ```ts
 it("requires the coordinator to be an eligible team member", () => {
@@ -181,21 +181,21 @@ it("does not change when editable configuration changes", () => {
 });
 ```
 
-- [ ] **Step 2: Run focused tests and confirm missing exports fail**
+- [x] **Step 2: Run focused tests and confirm missing exports fail**
 
 Run: `npm test -- --run packages/domain/src/team.test.ts packages/domain/src/snapshot.test.ts`  
 Expected: FAIL because schemas and functions are not defined.
 
-- [ ] **Step 3: Implement schemas and deterministic snapshots**
+- [x] **Step 3: Implement schemas and deterministic snapshots**
 
 Use UUID strings, `ownerId`, `archivedAt: string | null`, ordered Skill and member links, model identifier, temperature, max-output tokens, and `memoryBudgetPercent` constrained to integers from 0 through 50. `createRunSnapshot` must deep-clone, sort links by `position`, include `schemaVersion: 1`, and recursively freeze the result.
 
-- [ ] **Step 4: Verify domain behavior**
+- [x] **Step 4: Verify domain behavior**
 
 Run: `npm test -- --run packages/domain/src/team.test.ts packages/domain/src/snapshot.test.ts && npm run typecheck`  
 Expected: PASS.
 
-- [ ] **Step 5: Commit domain configuration**
+- [x] **Step 5: Commit domain configuration**
 
 ```bash
 git add packages/domain
@@ -216,7 +216,7 @@ git commit -m "feat: model dynamic agents and teams"
 - Produces: `calculateMemoryBudget(plannedInputTokens, percent): number`.
 - Produces: `selectMemories(items, request): RetrievalResult`.
 
-- [ ] **Step 1: Write failing budget, scoping, ranking, and packing tests**
+- [x] **Step 1: Write failing budget, scoping, ranking, and packing tests**
 
 ```ts
 it("never gives memory more than the default 15 percent", () => {
@@ -238,21 +238,21 @@ it("filters scope before ranking and never overfills", () => {
 });
 ```
 
-- [ ] **Step 2: Run the focused memory test and verify failure**
+- [x] **Step 2: Run the focused memory test and verify failure**
 
 Run: `npm test -- --run packages/domain/src/memory.test.ts`  
 Expected: FAIL because memory functions do not exist.
 
-- [ ] **Step 3: Implement the low-cost retrieval funnel**
+- [x] **Step 3: Implement the low-cost retrieval funnel**
 
 Normalize query terms, filter owner and scope, remove archived items, calculate lexical term overlap, combine scores as `0.55 * relevance + 0.30 * importance + 0.15 * recency`, sort deterministically by score then ID, deduplicate identical normalized summaries, and greedily pack items without splitting them. Return the rejection reason `budget_exceeded`, `scope_mismatch`, `duplicate`, or `irrelevant` for every non-selected candidate.
 
-- [ ] **Step 4: Run memory and complete domain tests**
+- [x] **Step 4: Run memory and complete domain tests**
 
 Run: `npm test -- --run packages/domain && npm run typecheck`  
 Expected: PASS and coverage includes a zero-budget request.
 
-- [ ] **Step 5: Commit memory budgeting**
+- [x] **Step 5: Commit memory budgeting**
 
 ```bash
 git add packages/domain
