@@ -2,6 +2,8 @@
   "files": [],
   "references": [
     { "path": "./packages/domain" },
-    { "path": "./packages/persistence" }
+    { "path": "./packages/model-runtime" },
+    { "path": "./packages/persistence" },
+    { "path": "./apps/worker" }
   ]
 }

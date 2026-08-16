@@ -1,0 +1,13 @@
+{
+  "name": "@agent-os/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@agent-os/domain": "0.1.0",
+    "@agent-os/model-runtime": "0.1.0",
+    "@agent-os/persistence": "0.1.0",
+    "zod": "^4.4.3"
+  }
+}
+

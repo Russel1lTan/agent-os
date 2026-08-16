@@ -6,6 +6,7 @@
     "declarationMap": false
   },
   "include": [
-    "packages/**/*.ts"
+    "packages/**/*.ts",
+    "apps/**/*.ts"
   ]
 }
