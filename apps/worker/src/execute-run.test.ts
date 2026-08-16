@@ -42,6 +42,7 @@ function agent(id: string, name: string): Agent {
       budgetPercent: 15,
     },
     skillLinks: [],
+    version: 1,
     archivedAt: null,
   };
 }
@@ -73,6 +74,7 @@ function executionRecord(): RunExecutionRecord {
         canReceiveDelegation: true,
       },
     ],
+    version: 1,
     archivedAt: null,
   };
 

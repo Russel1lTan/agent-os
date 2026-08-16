@@ -29,6 +29,7 @@ function agent(id: string, name: string): Agent {
       budgetPercent: 15,
     },
     skillLinks: [],
+    version: 1,
     archivedAt: null,
   };
 }
@@ -56,6 +57,7 @@ function team(): Team {
         canReceiveDelegation: true,
       },
     ],
+    version: 1,
     archivedAt: null,
   };
 }
@@ -85,4 +87,3 @@ describe("validateTeam", () => {
     ).toThrow(`Agent ${MEMBER_ID} is not available to this owner`);
   });
 });
-

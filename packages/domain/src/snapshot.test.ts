@@ -37,6 +37,7 @@ describe("createRunSnapshot", () => {
           { skillId: SKILL_TWO_ID, position: 1 },
           { skillId: SKILL_ONE_ID, position: 0 },
         ],
+        version: 1,
         archivedAt: null,
       },
       {
@@ -57,6 +58,7 @@ describe("createRunSnapshot", () => {
           budgetPercent: 15,
         },
         skillLinks: [],
+        version: 1,
         archivedAt: null,
       },
     ];
@@ -104,6 +106,7 @@ describe("createRunSnapshot", () => {
           canReceiveDelegation: true,
         },
       ],
+      version: 1,
       archivedAt: null,
     };
 

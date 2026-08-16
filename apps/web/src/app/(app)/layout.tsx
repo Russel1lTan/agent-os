@@ -1,0 +1,39 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+
+import { AgentsIcon, SkillsIcon, TeamsIcon } from "@/components/icons";
+
+const navigation = [
+  { href: "/agents", label: "Agents", icon: AgentsIcon },
+  { href: "/skills", label: "Skills", icon: SkillsIcon },
+  { href: "/teams", label: "Teams", icon: TeamsIcon },
+];
+
+export default function AppLayout({ children }: { children: ReactNode }) {
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <Link className="brand" href="/agents">
+          <span className="brand-mark">A</span>
+          <span>Agent OS</span>
+        </Link>
+        <nav aria-label="Primary navigation" className="primary-nav">
+          {navigation.map(({ href, label, icon: Icon }) => (
+            <Link aria-label={label} href={href} key={href}>
+              <Icon />
+              <span>{label}</span>
+            </Link>
+          ))}
+        </nav>
+        <div className="sidebar-note">
+          <span className="status-dot" />
+          <div>
+            <strong>OpenAI runtime</strong>
+            <span>Ready for local worker</span>
+          </div>
+        </div>
+      </aside>
+      <main className="main-content">{children}</main>
+    </div>
+  );
+}

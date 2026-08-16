@@ -31,6 +31,7 @@ function agent(id: string, name: string): Agent {
       budgetPercent: 15,
     },
     skillLinks: [],
+    version: 1,
     archivedAt: null,
   };
 }
@@ -61,6 +62,7 @@ const team: Team = {
       canReceiveDelegation: true,
     },
   ],
+  version: 1,
   archivedAt: null,
 };
 const snapshot = createRunSnapshot({ team, agents, skills: [] });

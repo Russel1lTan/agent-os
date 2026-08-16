@@ -413,25 +413,25 @@ git commit -m "feat: add OpenAI model runtime"
 - Produces: owner-scoped Server Actions for create, edit, duplicate, archive, and restore.
 - Produces accessible Agent, Skill, and Team builders.
 
-- [ ] **Step 1: Write failing component and action tests**
+- [x] **Step 1: Write failing component and action tests**
 
 Assert validation errors remain beside their fields, a Coordinator can only be selected from eligible members, member ordering survives submission, duplication creates a new ID and appends `Copy` to the name, archival removes the record from the active list, and restore makes it visible again.
 
-- [ ] **Step 2: Run focused UI tests and verify failure**
+- [x] **Step 2: Run focused UI tests and verify failure**
 
 Run: `npm test -- --run apps/web/src/features/teams/team-form.test.tsx`  
 Expected: FAIL because the web app and component are absent.
 
-- [ ] **Step 3: Implement the application shell, forms, and owner-scoped actions**
+- [x] **Step 3: Implement the application shell, forms, and owner-scoped actions**
 
 Use server components for list pages and client components only for interactive forms. Parse every action payload with the shared Zod schema, derive `ownerId` from the authenticated server session, never accept it from form data, and return a typed `{ ok, fieldErrors, formError }` result.
 
-- [ ] **Step 4: Run UI tests, lint, and production build**
+- [x] **Step 4: Run UI tests, lint, and production build**
 
 Run: `npm test -- --run apps/web && npm run lint --workspace apps/web && npm run build --workspace apps/web`  
 Expected: PASS.
 
-- [ ] **Step 5: Commit builders**
+- [x] **Step 5: Commit builders**
 
 ```bash
 git add apps/web package.json package-lock.json

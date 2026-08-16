@@ -7,6 +7,6 @@
   },
   "include": [
     "packages/**/*.ts",
-    "apps/**/*.ts"
+    "apps/worker/**/*.ts"
   ]
 }

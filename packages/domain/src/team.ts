@@ -18,6 +18,7 @@ export const TeamSchema = z.object({
   coordinatorAgentId: IdSchema,
   memoryBudgetPercent: z.number().int().min(0).max(50),
   members: z.array(TeamMemberSchema).min(1),
+  version: z.number().int().positive().default(1),
   archivedAt: z.string().datetime().nullable(),
 });
 
@@ -47,4 +48,3 @@ export function validateTeam(teamInput: Team, agentInputs: Agent[]): Team {
 
   return team;
 }
-

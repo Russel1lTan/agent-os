@@ -31,6 +31,7 @@ export const AgentSchema = z.object({
   model: ModelConfigSchema,
   memoryPolicy: MemoryPolicySchema,
   skillLinks: z.array(AgentSkillLinkSchema),
+  version: z.number().int().positive().default(1),
   archivedAt: z.string().datetime().nullable(),
 });
 
@@ -51,4 +52,3 @@ export type MemoryPolicy = z.infer<typeof MemoryPolicySchema>;
 export type AgentSkillLink = z.infer<typeof AgentSkillLinkSchema>;
 export type Agent = z.infer<typeof AgentSchema>;
 export type Skill = z.infer<typeof SkillSchema>;
-
