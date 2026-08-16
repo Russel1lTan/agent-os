@@ -1,8 +1,8 @@
 .superpowers/
+.worktrees/
 .env
 .env.local
 node_modules/
 .next/
 dist/
 coverage/
-
