@@ -366,25 +366,25 @@ git commit -m "feat: orchestrate durable sequential runs"
 - Consumes: `ModelRuntime`, `GenerateRequest<T>`, Zod response schema, and abort signal.
 - Produces: `OpenAIRuntime` with structured generation, usage normalization, cancellation, and retry classification.
 
-- [ ] **Step 1: Write failing adapter tests against a stubbed OpenAI client**
+- [x] **Step 1: Write failing adapter tests against a stubbed OpenAI client**
 
 Assert model ID and layered messages are forwarded, structured output is parsed by the supplied Zod schema, usage maps into `{ inputTokens, cachedInputTokens, outputTokens }`, abort signals propagate, rate limits classify as retryable, authentication errors classify as terminal, and no API key appears in thrown diagnostics.
 
-- [ ] **Step 2: Run the adapter test and confirm failure**
+- [x] **Step 2: Run the adapter test and confirm failure**
 
 Run: `npm test -- --run packages/model-runtime/src/openai-runtime.test.ts`  
 Expected: FAIL because `OpenAIRuntime` does not exist.
 
-- [ ] **Step 3: Implement the official SDK adapter behind an injected client**
+- [x] **Step 3: Implement the official SDK adapter behind an injected client**
 
 Keep SDK response types inside this file. Convert provider errors to `RuntimeError` with codes `rate_limited`, `transient_network`, `invalid_request`, `authentication`, `policy`, `cancelled`, or `invalid_output`. Permit one structured-output repair request; never retry authentication, policy, or invalid-request errors.
 
-- [ ] **Step 4: Run adapter and worker regression tests**
+- [x] **Step 4: Run adapter and worker regression tests**
 
 Run: `npm test -- --run packages/model-runtime apps/worker && npm run typecheck`  
 Expected: PASS without making a live API request.
 
-- [ ] **Step 5: Commit the OpenAI adapter**
+- [x] **Step 5: Commit the OpenAI adapter**
 
 ```bash
 git add packages/model-runtime package.json package-lock.json

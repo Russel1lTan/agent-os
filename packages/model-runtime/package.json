@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "openai": "7.4.0",
     "zod": "^4.4.3"
   }
 }
-

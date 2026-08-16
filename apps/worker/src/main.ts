@@ -3,13 +3,7 @@ import {
   type QueueItem,
   type QueueRepository,
 } from "@agent-os/persistence";
-
-export class RetryableExecutionError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "RetryableExecutionError";
-  }
-}
+import { RuntimeError } from "@agent-os/model-runtime";
 
 export type WorkerIterationResult =
   | { status: "idle" }
@@ -61,7 +55,8 @@ export async function runWorkerIteration(
       : new Error(String(caught));
 
     if (
-      error instanceof RetryableExecutionError
+      error instanceof RuntimeError
+      && error.retryable
       && item.attemptCount < maxAttempts
     ) {
       const availableAt = new Date(now().getTime() + retryDelayMs).toISOString();

@@ -5,11 +5,9 @@ import {
   type QueueItem,
   type QueueRepository,
 } from "@agent-os/persistence";
+import { RuntimeError } from "@agent-os/model-runtime";
 
-import {
-  RetryableExecutionError,
-  runWorkerIteration,
-} from "./main.js";
+import { runWorkerIteration } from "./main.js";
 
 const QUEUE_ITEM: QueueItem = {
   id: "70000000-0000-4000-8000-000000000001",
@@ -77,7 +75,7 @@ describe("runWorkerIteration", () => {
       queue,
       workerId: "worker-a",
       execute: async () => {
-        throw new RetryableExecutionError("provider overloaded");
+        throw new RuntimeError("rate_limited");
       },
       onExhausted: async () => undefined,
       now: () => new Date("2026-08-17T01:00:00.000Z"),
@@ -99,7 +97,7 @@ describe("runWorkerIteration", () => {
       queue,
       workerId: "worker-a",
       execute: async () => {
-        throw new RetryableExecutionError("still overloaded");
+        throw new RuntimeError("transient_network");
       },
       onExhausted: async (item, error) => {
         exhausted.push({ item, error });
@@ -110,8 +108,32 @@ describe("runWorkerIteration", () => {
 
     expect(result).toEqual({ status: "dead", queueItemId: QUEUE_ITEM.id });
     expect(exhausted[0]?.item).toEqual(exhaustedItem);
-    expect(exhausted[0]?.error.message).toBe("still overloaded");
+    expect(exhausted[0]?.error).toMatchObject({
+      code: "transient_network",
+      retryable: true,
+    });
     expect(queue.deadItems).toEqual([QUEUE_ITEM.id]);
     expect(queue.rescheduled.size).toBe(0);
   });
+
+  it.each(["authentication", "policy", "invalid_request"] as const)(
+    "dead-letters terminal runtime error %s without rescheduling",
+    async (code) => {
+      const queue = new InMemoryQueue(QUEUE_ITEM);
+
+      const result = await runWorkerIteration({
+        queue,
+        workerId: "worker-a",
+        execute: async () => {
+          throw new RuntimeError(code);
+        },
+        onExhausted: async () => undefined,
+        now: () => new Date("2026-08-17T01:00:00.000Z"),
+      });
+
+      expect(result.status).toBe("dead");
+      expect(queue.deadItems).toEqual([QUEUE_ITEM.id]);
+      expect(queue.rescheduled.size).toBe(0);
+    },
+  );
 });
