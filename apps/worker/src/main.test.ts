@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  QueueLeaseLostError,
+  type QueueItem,
+  type QueueRepository,
+} from "@agent-os/persistence";
+
+import {
+  RetryableExecutionError,
+  runWorkerIteration,
+} from "./main.js";
+
+const QUEUE_ITEM: QueueItem = {
+  id: "70000000-0000-4000-8000-000000000001",
+  ownerId: "10000000-0000-4000-8000-000000000001",
+  runId: "60000000-0000-4000-8000-000000000001",
+  stepId: null,
+  idempotencyKey: "run:60000000-0000-4000-8000-000000000001:execute",
+  attemptCount: 1,
+  leaseOwner: "worker-a",
+  leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+  payload: {},
+};
+
+class InMemoryQueue implements QueueRepository {
+  readonly completed: string[] = [];
+  readonly deadItems: string[] = [];
+  readonly rescheduled = new Map<string, string>();
+
+  constructor(private readonly item: QueueItem | null) {}
+
+  async claim(): Promise<QueueItem | null> {
+    return this.item;
+  }
+
+  async complete(queueItemId: string): Promise<void> {
+    this.completed.push(queueItemId);
+  }
+
+  async reschedule(
+    queueItemId: string,
+    _workerId: string,
+    availableAt: string,
+  ): Promise<void> {
+    this.rescheduled.set(queueItemId, availableAt);
+  }
+
+  async dead(queueItemId: string): Promise<void> {
+    this.deadItems.push(queueItemId);
+  }
+}
+
+describe("runWorkerIteration", () => {
+  it("stops without mutating the queue when execution has lost its lease", async () => {
+    const queue = new InMemoryQueue(QUEUE_ITEM);
+
+    const result = await runWorkerIteration({
+      queue,
+      workerId: "worker-a",
+      execute: async () => {
+        throw new QueueLeaseLostError();
+      },
+      onExhausted: async () => undefined,
+      now: () => new Date("2026-08-17T01:00:00.000Z"),
+    });
+
+    expect(result).toEqual({ status: "lease_lost", queueItemId: QUEUE_ITEM.id });
+    expect(queue.rescheduled.size).toBe(0);
+    expect(queue.deadItems).toEqual([]);
+  });
+
+  it("reschedules a retryable failure without sleeping in the worker", async () => {
+    const queue = new InMemoryQueue(QUEUE_ITEM);
+
+    const result = await runWorkerIteration({
+      queue,
+      workerId: "worker-a",
+      execute: async () => {
+        throw new RetryableExecutionError("provider overloaded");
+      },
+      onExhausted: async () => undefined,
+      now: () => new Date("2026-08-17T01:00:00.000Z"),
+      retryDelayMs: 30_000,
+    });
+
+    expect(result).toEqual({ status: "rescheduled", queueItemId: QUEUE_ITEM.id });
+    expect(queue.rescheduled.get(QUEUE_ITEM.id)).toBe(
+      "2026-08-17T01:00:30.000Z",
+    );
+  });
+
+  it("marks the run failed and dead-letters an exhausted retry", async () => {
+    const exhaustedItem = { ...QUEUE_ITEM, attemptCount: 3 };
+    const queue = new InMemoryQueue(exhaustedItem);
+    const exhausted: Array<{ item: QueueItem; error: Error }> = [];
+
+    const result = await runWorkerIteration({
+      queue,
+      workerId: "worker-a",
+      execute: async () => {
+        throw new RetryableExecutionError("still overloaded");
+      },
+      onExhausted: async (item, error) => {
+        exhausted.push({ item, error });
+      },
+      now: () => new Date("2026-08-17T01:00:00.000Z"),
+      maxAttempts: 3,
+    });
+
+    expect(result).toEqual({ status: "dead", queueItemId: QUEUE_ITEM.id });
+    expect(exhausted[0]?.item).toEqual(exhaustedItem);
+    expect(exhausted[0]?.error.message).toBe("still overloaded");
+    expect(queue.deadItems).toEqual([QUEUE_ITEM.id]);
+    expect(queue.rescheduled.size).toBe(0);
+  });
+});

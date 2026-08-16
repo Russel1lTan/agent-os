@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  QueueLeaseLostError,
+  SupabaseQueueRepository,
+} from "./queue-repository.js";
+import type { SqlExecutor } from "./sql-executor.js";
+
+const CLAIMED_ROW = {
+  id: "70000000-0000-4000-8000-000000000001",
+  owner_id: "10000000-0000-4000-8000-000000000001",
+  run_id: "60000000-0000-4000-8000-000000000001",
+  step_id: null,
+  idempotency_key: "run:60000000-0000-4000-8000-000000000001:execute",
+  attempt_count: 2,
+  lease_owner: "worker-a",
+  lease_expires_at: "2026-08-17T01:01:00.000Z",
+  payload: { source: "run" },
+};
+
+class ScriptedExecutor implements SqlExecutor {
+  readonly statements: Array<{
+    text: string;
+    parameters: readonly unknown[];
+  }> = [];
+
+  constructor(
+    private readonly responses: Array<readonly Record<string, unknown>[] | Error>,
+  ) {}
+
+  async query<T extends Record<string, unknown>>(
+    text: string,
+    parameters: readonly unknown[] = [],
+  ): Promise<readonly T[]> {
+    this.statements.push({ text, parameters });
+    const response = this.responses.shift() ?? [];
+    if (response instanceof Error) {
+      throw response;
+    }
+    return response as readonly T[];
+  }
+}
+
+describe("SupabaseQueueRepository", () => {
+  it("maps a claimed Supabase queue row to the persistence contract", async () => {
+    const executor = new ScriptedExecutor([[CLAIMED_ROW]]);
+    const repository = new SupabaseQueueRepository(executor);
+
+    const claimed = await repository.claim("worker-a", 60);
+
+    expect(claimed).toEqual({
+      id: CLAIMED_ROW.id,
+      ownerId: CLAIMED_ROW.owner_id,
+      runId: CLAIMED_ROW.run_id,
+      stepId: null,
+      idempotencyKey: CLAIMED_ROW.idempotency_key,
+      attemptCount: 2,
+      leaseOwner: "worker-a",
+      leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+      payload: { source: "run" },
+    });
+    expect(executor.statements[0]?.parameters).toEqual(["worker-a", 60]);
+  });
+
+  it("returns null when no queue item is available", async () => {
+    const repository = new SupabaseQueueRepository(
+      new ScriptedExecutor([[]]),
+    );
+
+    await expect(repository.claim("worker-a", 60)).resolves.toBeNull();
+  });
+
+  it("turns the database lease guard into a typed lost-lease error", async () => {
+    const databaseError = Object.assign(new Error("queue lease lost"), {
+      code: "55000",
+    });
+    const repository = new SupabaseQueueRepository(
+      new ScriptedExecutor([databaseError]),
+    );
+
+    await expect(
+      repository.complete(CLAIMED_ROW.id, "stale-worker"),
+    ).rejects.toBeInstanceOf(QueueLeaseLostError);
+  });
+
+  it("passes the next availability time to the guarded reschedule function", async () => {
+    const executor = new ScriptedExecutor([[]]);
+    const repository = new SupabaseQueueRepository(executor);
+
+    await repository.reschedule(
+      CLAIMED_ROW.id,
+      "worker-a",
+      "2026-08-17T01:05:00.000Z",
+    );
+
+    expect(executor.statements[0]?.parameters).toEqual([
+      CLAIMED_ROW.id,
+      "worker-a",
+      "2026-08-17T01:05:00.000Z",
+    ]);
+  });
+
+  it("passes lease ownership when dead-lettering an exhausted item", async () => {
+    const executor = new ScriptedExecutor([[]]);
+    const repository = new SupabaseQueueRepository(executor);
+
+    await repository.dead(CLAIMED_ROW.id, "worker-a");
+
+    expect(executor.statements[0]?.parameters).toEqual([
+      CLAIMED_ROW.id,
+      "worker-a",
+    ]);
+  });
+});

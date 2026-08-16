@@ -327,25 +327,25 @@ git commit -m "feat: add durable Agent OS schema"
 - Produces: `planRun`, `executeNextStep`, and `synthesizeRun` orchestration functions.
 - Produces: `executeClaimedRun(dependencies, queueItem): Promise<void>`.
 
-- [ ] **Step 1: Write a failing end-to-end worker test using in-memory repositories**
+- [x] **Step 1: Write a failing end-to-end worker test using in-memory repositories**
 
 Configure a fake Coordinator response with two ordered steps, two member responses, and one synthesis response. Assert event order is `planning_started`, `plan_created`, two pairs of `step_started`/`step_completed`, `synthesis_started`, and `run_completed`; assert the final status is `completed` and repeated delivery of the same queue item adds no events.
 
-- [ ] **Step 2: Run the worker test and verify missing orchestration fails**
+- [x] **Step 2: Run the worker test and verify missing orchestration fails**
 
 Run: `npm test -- --run apps/worker/src/execute-run.test.ts`  
 Expected: FAIL because runtime and orchestration interfaces are absent.
 
-- [ ] **Step 3: Implement runtime port, deterministic fake, orchestration, and worker entry point**
+- [x] **Step 3: Implement runtime port, deterministic fake, orchestration, and worker entry point**
 
 Validate Coordinator plans with Zod: 1–8 steps, unique IDs, known eligible Agent IDs, dependencies only on earlier steps, and non-empty completion criteria. Commit each event and state transition transactionally. Check pause and cancellation requests between model calls. Classify retryable errors without sleeping inside domain code; enqueue `retry_wait` with `availableAt` instead.
 
-- [ ] **Step 4: Run worker, domain, and type tests**
+- [x] **Step 4: Run worker, domain, and type tests**
 
 Run: `npm test -- --run packages/domain apps/worker && npm run typecheck`  
 Expected: PASS, including duplicate delivery, lost lease, invalid assignee, pause, cancel, and exhausted retry cases.
 
-- [ ] **Step 5: Commit durable fake-runtime execution**
+- [x] **Step 5: Commit durable fake-runtime execution**
 
 ```bash
 git add apps/worker packages/domain packages/model-runtime packages/persistence

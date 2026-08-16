@@ -1,0 +1,106 @@
+import type { QueueItem, QueueRepository } from "../ports.js";
+import type { SqlExecutor } from "./sql-executor.js";
+
+type QueueRow = {
+  id: string;
+  owner_id: string;
+  run_id: string;
+  step_id: string | null;
+  idempotency_key: string;
+  attempt_count: number;
+  lease_owner: string | null;
+  lease_expires_at: string | Date | null;
+  payload: Record<string, unknown>;
+};
+
+type DatabaseError = Error & { code?: string };
+
+export class QueueLeaseLostError extends Error {
+  constructor(options?: ErrorOptions) {
+    super("Queue lease lost", options);
+    this.name = "QueueLeaseLostError";
+  }
+}
+
+function mapClaimedRow(row: QueueRow): QueueItem {
+  if (row.lease_owner === null || row.lease_expires_at === null) {
+    throw new Error(`Claimed queue item ${row.id} is missing lease metadata`);
+  }
+
+  return {
+    id: row.id,
+    ownerId: row.owner_id,
+    runId: row.run_id,
+    stepId: row.step_id,
+    idempotencyKey: row.idempotency_key,
+    attemptCount: row.attempt_count,
+    leaseOwner: row.lease_owner,
+    leaseExpiresAt:
+      row.lease_expires_at instanceof Date
+        ? row.lease_expires_at.toISOString()
+        : row.lease_expires_at,
+    payload: row.payload,
+  };
+}
+
+function translateLeaseError(error: unknown): never {
+  const databaseError = error as DatabaseError;
+  if (
+    databaseError instanceof Error
+    && databaseError.code === "55000"
+    && databaseError.message.includes("queue lease lost")
+  ) {
+    throw new QueueLeaseLostError({ cause: databaseError });
+  }
+  throw error;
+}
+
+export class SupabaseQueueRepository implements QueueRepository {
+  constructor(private readonly executor: SqlExecutor) {}
+
+  async claim(workerId: string, leaseSeconds: number): Promise<QueueItem | null> {
+    const rows = await this.executor.query<QueueRow>(
+      "select * from private.claim_queue_item($1, $2)",
+      [workerId, leaseSeconds],
+    );
+    const row = rows[0];
+    return row === undefined ? null : mapClaimedRow(row);
+  }
+
+  async complete(queueItemId: string, workerId: string): Promise<void> {
+    try {
+      await this.executor.query(
+        "select private.complete_queue_item($1, $2)",
+        [queueItemId, workerId],
+      );
+    } catch (error) {
+      translateLeaseError(error);
+    }
+  }
+
+  async reschedule(
+    queueItemId: string,
+    workerId: string,
+    availableAt: string,
+  ): Promise<void> {
+    try {
+      await this.executor.query(
+        "select private.reschedule_queue_item($1, $2, $3::timestamptz)",
+        [queueItemId, workerId, availableAt],
+      );
+    } catch (error) {
+      translateLeaseError(error);
+    }
+  }
+
+  async dead(queueItemId: string, workerId: string): Promise<void> {
+    try {
+      await this.executor.query(
+        "select private.dead_queue_item($1, $2)",
+        [queueItemId, workerId],
+      );
+    } catch (error) {
+      translateLeaseError(error);
+    }
+  }
+}

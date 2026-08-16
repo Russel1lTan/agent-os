@@ -82,5 +82,5 @@ export interface QueueRepository {
     workerId: string,
     availableAt: string,
   ): Promise<void>;
+  dead(queueItemId: string, workerId: string): Promise<void>;
 }
-

@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@agent-os/domain": "0.1.0"
+    "@agent-os/domain": "0.1.0",
+    "postgres": "3.4.9"
   }
 }
-

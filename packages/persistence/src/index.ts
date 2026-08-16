@@ -1,1 +1,4 @@
 export * from "./ports.js";
+export * from "./supabase/queue-repository.js";
+export * from "./supabase/run-repository.js";
+export * from "./supabase/sql-executor.js";
