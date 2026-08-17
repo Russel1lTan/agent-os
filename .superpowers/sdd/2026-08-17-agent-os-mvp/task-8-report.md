@@ -87,3 +87,9 @@ Compiled successfully; TypeScript passed; routes include /tasks/new, /runs/[runI
 - Event transport now latches concurrent notifications, drains all full 100-event pages, deduplicates by sequence, and resets the polling handle after stopping so later disconnects restart fallback polling.
 - Historical assignees are resolved from each run's immutable `config_snapshot` rather than mutable `agents` rows.
 - Focused timeline tests, typecheck, lint, and production build passed.
+
+## Subscription race and portability follow-up
+
+- Subscription now performs cursor catch-up before polling stops, while disposed callbacks cannot revive polling after cleanup.
+- Playwright configuration uses managed Chromium by default; an executable may be supplied with `PLAYWRIGHT_EXECUTABLE_PATH` only when required by the host.
+- Web suite (14), browser E2E (1), typecheck, lint, and build passed.
