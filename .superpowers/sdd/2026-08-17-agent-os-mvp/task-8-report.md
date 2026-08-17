@@ -93,3 +93,8 @@ Compiled successfully; TypeScript passed; routes include /tasks/new, /runs/[runI
 - Subscription now performs cursor catch-up before polling stops, while disposed callbacks cannot revive polling after cleanup.
 - Playwright configuration uses managed Chromium by default; an executable may be supplied with `PLAYWRIGHT_EXECUTABLE_PATH` only when required by the host.
 - Web suite (14), browser E2E (1), typecheck, lint, and build passed.
+
+## Final lifecycle follow-up
+
+- Polling now stops after subscription catch-up only while the channel is still subscribed; cleanup marks the no-client fallback disposed before cancelling it.
+- Root lint/build forwarding and all requested verification commands passed.
