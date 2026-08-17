@@ -15,6 +15,9 @@ export type DemoRetrievalRecord = {
   ownerId: string;
   runId: string;
   stepId: string | null;
+  requestKey: string;
+  attemptIndex: number;
+  outcome: "succeeded" | "schema_invalid" | "policy" | "provider_error";
   queryTerms: string[];
   candidateCount: number;
   selectedMemoryIds: string[];

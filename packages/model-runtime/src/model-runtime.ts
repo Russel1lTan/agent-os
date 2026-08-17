@@ -21,6 +21,7 @@ export type ModelUsage = {
 };
 
 export type ModelAttempt = {
+  attemptIndex: number;
   requestClass: "planning" | "execution" | "synthesis" | "repair";
   outcome: "succeeded" | "schema_invalid" | "policy" | "provider_error";
   usage: ModelUsage;

@@ -102,6 +102,7 @@ export class OpenAIRuntime implements ModelRuntime {
       } catch (caught) {
         await emitAttempt(request, {
           requestClass: attempt === 0 ? request.purpose : "repair",
+          attemptIndex: attempt,
           outcome: "provider_error",
           usage: emptyUsage(),
         });
@@ -119,6 +120,7 @@ export class OpenAIRuntime implements ModelRuntime {
       ) {
         await emitAttempt(request, {
           requestClass: attempt === 0 ? request.purpose : "repair",
+          attemptIndex: attempt,
           outcome: "policy",
           usage: attemptUsage,
         });
@@ -131,6 +133,7 @@ export class OpenAIRuntime implements ModelRuntime {
       } catch {
         await emitAttempt(request, {
           requestClass: attempt === 0 ? request.purpose : "repair",
+          attemptIndex: attempt,
           outcome: "schema_invalid",
           usage: attemptUsage,
         });
@@ -144,6 +147,7 @@ export class OpenAIRuntime implements ModelRuntime {
       if (parsed.success) {
         await emitAttempt(request, {
           requestClass: attempt === 0 ? request.purpose : "repair",
+          attemptIndex: attempt,
           outcome: "succeeded",
           usage: attemptUsage,
         });
@@ -151,6 +155,7 @@ export class OpenAIRuntime implements ModelRuntime {
       }
       await emitAttempt(request, {
         requestClass: attempt === 0 ? request.purpose : "repair",
+        attemptIndex: attempt,
         outcome: "schema_invalid",
         usage: attemptUsage,
       });

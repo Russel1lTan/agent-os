@@ -1,9 +1,18 @@
 import {
   QueueLeaseLostError,
+  SupabaseMemoryRepository,
+  SupabaseRunAuditRepository,
   type QueueItem,
   type QueueRepository,
+  type SqlExecutor,
 } from "@agent-os/persistence";
-import { RuntimeError } from "@agent-os/model-runtime";
+import { RuntimeError, type ModelRuntime } from "@agent-os/model-runtime";
+
+import type { ExecuteRunDependencies, ExecuteRunStore } from "./execute-run.js";
+
+export function createProductionExecuteRunDependencies(input: { runtime: ModelRuntime; store: ExecuteRunStore; executor: SqlExecutor }): ExecuteRunDependencies {
+  return { runtime: input.runtime, store: input.store, memory: new SupabaseMemoryRepository(input.executor), audits: new SupabaseRunAuditRepository(input.executor) };
+}
 
 export type WorkerIterationResult =
   | { status: "idle" }

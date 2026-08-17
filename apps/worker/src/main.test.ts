@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import {
   QueueLeaseLostError,
+  SupabaseMemoryRepository,
+  SupabaseRunAuditRepository,
   type QueueItem,
   type QueueRepository,
+  type SqlExecutor,
 } from "@agent-os/persistence";
-import { RuntimeError } from "@agent-os/model-runtime";
+import { FakeRuntime, RuntimeError } from "@agent-os/model-runtime";
 
-import { runWorkerIteration } from "./main.js";
+import { createProductionExecuteRunDependencies, runWorkerIteration } from "./main.js";
 
 const QUEUE_ITEM: QueueItem = {
   id: "70000000-0000-4000-8000-000000000001",
@@ -50,6 +53,18 @@ class InMemoryQueue implements QueueRepository {
 }
 
 describe("runWorkerIteration", () => {
+  it("composes the production memory and atomic audit repositories for the executor", () => {
+    const executor: SqlExecutor = { async query() { return []; } };
+    const dependencies = createProductionExecuteRunDependencies({
+      runtime: new FakeRuntime([]),
+      store: {} as never,
+      executor,
+    });
+
+    expect(dependencies.memory).toBeInstanceOf(SupabaseMemoryRepository);
+    expect(dependencies.audits).toBeInstanceOf(SupabaseRunAuditRepository);
+  });
+
   it("stops without mutating the queue when execution has lost its lease", async () => {
     const queue = new InMemoryQueue(QUEUE_ITEM);
 

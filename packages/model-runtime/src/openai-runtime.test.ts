@@ -152,8 +152,8 @@ describe("OpenAIRuntime", () => {
     await runtime.generate({ purpose: "execution", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } });
 
     expect(attempts).toEqual([
-      { requestClass: "execution", outcome: "schema_invalid", usage: { inputTokens: 30, cachedInputTokens: 10, outputTokens: 4 } },
-      { requestClass: "repair", outcome: "succeeded", usage: { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3 } },
+      { attemptIndex: 0, requestClass: "execution", outcome: "schema_invalid", usage: { inputTokens: 30, cachedInputTokens: 10, outputTokens: 4 } },
+      { attemptIndex: 1, requestClass: "repair", outcome: "succeeded", usage: { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3 } },
     ]);
   });
 
@@ -164,7 +164,7 @@ describe("OpenAIRuntime", () => {
     await runtime.generate({ purpose: "execution", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } }).catch(() => undefined);
 
     expect(attempts).toEqual([
-      { requestClass: "execution", outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } },
+      { attemptIndex: 0, requestClass: "execution", outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } },
     ]);
   });
 
@@ -246,7 +246,7 @@ describe("OpenAIRuntime", () => {
 
     await new OpenAIRuntime(new ScriptedClient([filtered])).generate({ purpose: "synthesis", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } }).catch(() => undefined);
 
-    expect(attempts).toEqual([{ requestClass: "synthesis", outcome: "policy", usage: { inputTokens: 4, cachedInputTokens: 1, outputTokens: 0 } }]);
+    expect(attempts).toEqual([{ attemptIndex: 0, requestClass: "synthesis", outcome: "policy", usage: { inputTokens: 4, cachedInputTokens: 1, outputTokens: 0 } }]);
   });
 
   it("classifies a model refusal as policy without a repair call", async () => {

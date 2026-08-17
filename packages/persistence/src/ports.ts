@@ -78,6 +78,9 @@ export type RetrievalLog = {
   ownerId: string;
   runId: string;
   stepId: string | null;
+  requestKey: string;
+  attemptIndex: number;
+  outcome: "succeeded" | "schema_invalid" | "policy" | "provider_error";
   queryTerms: string[];
   candidateCount: number;
   selectedMemoryIds: string[];
@@ -91,6 +94,9 @@ export type UsageRecord = {
   ownerId: string;
   runId: string;
   stepId: string | null;
+  requestKey: string;
+  attemptIndex: number;
+  outcome: "succeeded" | "schema_invalid" | "policy" | "provider_error";
   model: string;
   requestClass: "planning" | "execution" | "synthesis" | "repair";
   inputTokens: number;
@@ -99,8 +105,7 @@ export type UsageRecord = {
 };
 
 export interface RunAuditRepository {
-  saveRetrievalLog(log: RetrievalLog): Promise<void>;
-  saveUsageRecord(record: UsageRecord): Promise<void>;
+  saveAttemptAudit(audit: { retrieval: RetrievalLog; usage: UsageRecord }): Promise<void>;
 }
 
 export interface QueueRepository {

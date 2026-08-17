@@ -161,8 +161,7 @@ const emptyMemory = {
 };
 
 const emptyAudits = {
-  async saveRetrievalLog() {},
-  async saveUsageRecord() {},
+  async saveAttemptAudit() {},
 };
 
 describe("executeClaimedRun", () => {

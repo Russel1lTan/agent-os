@@ -1,4 +1,7 @@
-import { estimateMemoryTokens, selectMemories, type MemoryItem, type RunStatus } from "@agent-os/domain";
+import { createRunSnapshot, estimateMemoryTokens, transitionRun, type Agent, type MemoryItem, type RunAction, type RunStatus, type RunState, type Team } from "@agent-os/domain";
+import { FakeRuntime } from "@agent-os/model-runtime";
+import type { RetrievalLog, UsageRecord as PersistedUsageRecord } from "@agent-os/persistence";
+import { executeClaimedRun, type ExecuteRunStore, type RunExecutionRecord } from "../../../worker/src/execute-run";
 
 import { isDemoMode } from "./auth";
 import { createClient } from "./supabase/server";
@@ -11,7 +14,7 @@ export type RunDetail = {
   events: TimelineEvent[]; steps: TimelineStep[]; usage: UsageRecord[]; memoryScopes: Array<{ type: "global" } | { type: "agent" | "team"; id: string }>;
 };
 
-type DemoRunDetail = RunDetail & { ownerId: string };
+type DemoRunDetail = RunDetail & { ownerId: string; teamId: string };
 
 const DEMO_RUNS_KEY = "__agentOsDemoRuns";
 const demoRuns = ((globalThis as typeof globalThis & { [DEMO_RUNS_KEY]?: Map<string, DemoRunDetail> })[DEMO_RUNS_KEY] ??= new Map<string, DemoRunDetail>());
@@ -45,7 +48,7 @@ export async function loadRunDetail(ownerId: string, runId: string): Promise<Run
 export async function submitTaskRun(ownerId: string, input: { teamId: string; goal: string; inputTokenBudget: number; memoryBudgetPercent: number }) {
   if (isDemoMode()) {
     const id = crypto.randomUUID();
-    demoRuns.set(id, { id, ownerId, goal: input.goal, status: "queued", version: 0, inputTokenBudget: input.inputTokenBudget, memoryBudgetPercent: input.memoryBudgetPercent, finalOutput: null, events: [{ sequence: 1, eventType: "task_queued", createdAt: new Date().toISOString(), payload: {} }], steps: [], usage: [], memoryScopes: [{ type: "global" }, { type: "agent", id: "11111111-1111-4111-8111-111111111111" }, { type: "agent", id: "22222222-2222-4222-8222-222222222222" }, { type: "team", id: "44444444-4444-4444-8444-444444444444" }] });
+    demoRuns.set(id, { id, ownerId, teamId: input.teamId, goal: input.goal, status: "queued", version: 0, inputTokenBudget: input.inputTokenBudget, memoryBudgetPercent: input.memoryBudgetPercent, finalOutput: null, events: [{ sequence: 1, eventType: "task_queued", createdAt: new Date().toISOString(), payload: {} }], steps: [], usage: [], memoryScopes: [{ type: "global" }, { type: "agent", id: "11111111-1111-4111-8111-111111111111" }, { type: "agent", id: "22222222-2222-4222-8222-222222222222" }, { type: "team", id: "44444444-4444-4444-8444-444444444444" }] });
     return id;
   }
   const client = await createClient();
@@ -70,12 +73,14 @@ export async function controlRun(ownerId: string, runId: string, action: "pause"
 export async function completeDemoRun(runId: string) {
   if (!isDemoMode() || process.env.NODE_ENV === "production") throw new Error("Not found");
   const run = demoRuns.get(runId); if (!run) throw new Error("Run not found");
-  run.status = "completed"; run.version += 1; run.finalOutput = "Deterministic brief";
-  run.steps = [{ id: `${runId}-step`, position: 0, objective: run.goal, status: "completed", output: "Deterministic brief", assigneeName: "Research lead", attemptCount: 1 }];
-  run.events.push({ sequence: run.events.length + 1, eventType: "run_completed", createdAt: new Date().toISOString(), payload: {} });
-  const candidates: MemoryItem[] = listDemoMemories(run.ownerId).map((memory) => ({ ...memory, tokenEstimate: estimateMemoryTokens(memory.summary), lastAccessedAt: memory.createdAt, archivedAt: null, version: 1 }));
-  const terms = [...new Set(run.goal.toLocaleLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}-]*/gu)?.filter((term) => term.length > 2) ?? [])];
-  const selection = selectMemories(candidates, { ownerId: run.ownerId, allowedScopes: run.memoryScopes, queryTerms: terms, plannedInputTokens: run.inputTokenBudget, budgetPercent: Math.min(15, run.memoryBudgetPercent), now: new Date().toISOString() });
-  const block = selection.selected.length === 0 ? "" : `Selected memory:\n${selection.selected.map((memory) => `- ${memory.summary}`).join("\n")}`;
-  saveDemoRetrieval({ ownerId: run.ownerId, runId: run.id, stepId: null, queryTerms: terms, candidateCount: candidates.length, selectedMemoryIds: selection.selected.map((memory) => memory.id), rejectionReasons: selection.rejected, memoryTokens: block ? estimateMemoryTokens(block) : 0, taskTokens: estimateMemoryTokens(run.goal), durationMs: 0, createdAt: new Date().toISOString() });
+  const coordinator: Agent = { id: "11111111-1111-4111-8111-111111111111", ownerId: run.ownerId, name: "Research lead", avatar: "RL", description: "", systemPrompt: "Return concise evidence.", model: { provider: "openai", model: "demo", temperature: 0, maxOutputTokens: 100 }, memoryPolicy: { allowedScopes: ["global", "agent", "team"], budgetPercent: 15 }, skillLinks: [], version: 1, archivedAt: null };
+  const team: Team = { id: run.teamId, ownerId: run.ownerId, name: "Briefing desk", description: "", instructions: "Plan then answer.", coordinatorAgentId: coordinator.id, memoryBudgetPercent: 15, members: [{ agentId: coordinator.id, responsibility: "Coordinate", position: 0, canReceiveDelegation: true }], version: 1, archivedAt: null };
+  const record: RunExecutionRecord = { id: run.id, ownerId: run.ownerId, goal: run.goal, state: { status: run.status, version: run.version }, inputTokenBudget: run.inputTokenBudget, memoryBudgetPercent: run.memoryBudgetPercent, snapshot: createRunSnapshot({ team, agents: [coordinator], skills: [] }) };
+  const store: ExecuteRunStore = {
+    async findRun(id) { return id === run.id ? record : null; }, async isIdempotencyComplete() { return false; }, async transition(action: RunAction, eventType: string): Promise<RunState> { record.state = transitionRun(record.state, action); run.status = record.state.status; run.version = record.state.version; run.events.push({ sequence: run.events.length + 1, eventType, createdAt: new Date().toISOString(), payload: {} }); return record.state; }, async savePlan(plan) { const step = (plan as { steps: Array<{ id: string; objective: string }> }).steps[0]!; run.steps = [{ id: step.id, position: 0, objective: step.objective, status: "pending", output: null, assigneeName: coordinator.name, attemptCount: 0 }]; }, async startStep(id) { run.steps = run.steps.map((step) => step.id === id ? { ...step, status: "running" } : step); }, async completeStep(id, output) { run.steps = run.steps.map((step) => step.id === id ? { ...step, status: "completed", output, attemptCount: 1 } : step); }, async saveFinalOutput(output) { run.finalOutput = output; }, async getRequestedControl() { return null; }, async pauseQueueItem() {}, async completeQueueItem() {},
+  };
+  const memory = { async listCandidates(): Promise<MemoryItem[]> { return listDemoMemories(run.ownerId).map((item) => ({ ...item, tokenEstimate: estimateMemoryTokens(item.summary), lastAccessedAt: item.createdAt, archivedAt: null, version: 1 })); }, async save<T>(item: T) { return item; } };
+  const audits = { async saveAttemptAudit(audit: { retrieval: RetrievalLog; usage: PersistedUsageRecord }) { saveDemoRetrieval({ ...audit.retrieval, createdAt: new Date().toISOString() }); run.usage.push(audit.usage); } };
+  const queueItem = { id: `${run.id}:demo`, ownerId: run.ownerId, runId: run.id, stepId: null, idempotencyKey: `demo:${run.id}`, attemptCount: 1, leaseOwner: "demo", leaseExpiresAt: new Date().toISOString(), payload: {} };
+  await executeClaimedRun({ runtime: new FakeRuntime([{ steps: [{ id: `${run.id}-step`, agentId: coordinator.id, objective: run.goal, completionCriteria: "Return a deterministic brief", dependsOn: [] }] }, { output: "Deterministic brief" }, { output: "Deterministic brief" }]), store, memory, audits }, queueItem);
 }

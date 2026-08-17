@@ -10,10 +10,11 @@ describe("SupabaseRunAuditRepository", () => {
     const calls: Array<{ text: string; parameters: readonly unknown[] }> = [];
     const repository = new SupabaseRunAuditRepository({ async query<T extends Record<string, unknown>>(text: string, parameters: readonly unknown[] = []): Promise<readonly T[]> { calls.push({ text, parameters }); return []; } });
 
-    await repository.saveRetrievalLog({ ownerId: OWNER_ID, runId: RUN_ID, stepId: null, queryTerms: ["evidence"], candidateCount: 2, selectedMemoryIds: [], rejectionReasons: [{ id: "80000000-0000-4000-8000-000000000001", reason: "irrelevant" }], memoryTokens: 0, taskTokens: 44, durationMs: 3 });
-    await repository.saveUsageRecord({ ownerId: OWNER_ID, runId: RUN_ID, stepId: "90000000-0000-4000-8000-000000000001", model: "gpt-5", requestClass: "repair", inputTokens: 7, cachedInputTokens: 1, outputTokens: 2 });
+    await repository.saveAttemptAudit({
+      retrieval: { ownerId: OWNER_ID, runId: RUN_ID, stepId: null, requestKey: "planning", attemptIndex: 0, outcome: "provider_error", queryTerms: ["evidence"], candidateCount: 2, selectedMemoryIds: [], rejectionReasons: [{ id: "80000000-0000-4000-8000-000000000001", reason: "irrelevant" }], memoryTokens: 0, taskTokens: 44, durationMs: 3 },
+      usage: { ownerId: OWNER_ID, runId: RUN_ID, stepId: null, requestKey: "planning", attemptIndex: 0, outcome: "provider_error", model: "gpt-5", requestClass: "planning", inputTokens: 7, cachedInputTokens: 1, outputTokens: 2 },
+    });
 
-    expect(calls[0]).toMatchObject({ text: expect.stringContaining("insert into public.retrieval_logs"), parameters: [OWNER_ID, RUN_ID, null, ["evidence"], 2, [], [{ id: "80000000-0000-4000-8000-000000000001", reason: "irrelevant" }], 0, 44, 3] });
-    expect(calls[1]).toMatchObject({ text: expect.stringContaining("insert into public.usage_records"), parameters: [OWNER_ID, RUN_ID, "90000000-0000-4000-8000-000000000001", "gpt-5", "repair", 7, 1, 2] });
+    expect(calls).toEqual([expect.objectContaining({ text: expect.stringContaining("private.save_attempt_audit"), parameters: expect.arrayContaining([OWNER_ID, RUN_ID, "planning", 0, null, "provider_error", ["evidence"], 2, [], [{ id: "80000000-0000-4000-8000-000000000001", reason: "irrelevant" }], 0, 44, 3, "gpt-5", "planning", 7, 1, 2]) })]);
   });
 });

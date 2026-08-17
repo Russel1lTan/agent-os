@@ -21,7 +21,7 @@ export class FakeRuntime implements ModelRuntime {
     const response = this.#responses.shift();
 
     if (response === undefined) {
-      await request.onAttempt?.({ requestClass: request.purpose, outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } });
+      await request.onAttempt?.({ attemptIndex: 0, requestClass: request.purpose, outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } });
       throw new Error(`No fake response configured for ${request.purpose}`);
     }
 
@@ -30,10 +30,10 @@ export class FakeRuntime implements ModelRuntime {
     try {
       value = request.schema.parse(response);
     } catch (caught) {
-      await request.onAttempt?.({ requestClass: request.purpose, outcome: "schema_invalid", usage });
+      await request.onAttempt?.({ attemptIndex: 0, requestClass: request.purpose, outcome: "schema_invalid", usage });
       throw caught;
     }
-    await request.onAttempt?.({ requestClass: request.purpose, outcome: "succeeded", usage });
+    await request.onAttempt?.({ attemptIndex: 0, requestClass: request.purpose, outcome: "succeeded", usage });
 
     return {
       value,

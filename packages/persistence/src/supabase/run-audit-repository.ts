@@ -4,23 +4,11 @@ import type { SqlExecutor } from "./sql-executor.js";
 export class SupabaseRunAuditRepository implements RunAuditRepository {
   constructor(private readonly executor: SqlExecutor) {}
 
-  async saveRetrievalLog(log: RetrievalLog): Promise<void> {
+  async saveAttemptAudit({ retrieval, usage }: { retrieval: RetrievalLog; usage: UsageRecord }): Promise<void> {
+    if (retrieval.ownerId !== usage.ownerId || retrieval.runId !== usage.runId || retrieval.stepId !== usage.stepId || retrieval.requestKey !== usage.requestKey || retrieval.attemptIndex !== usage.attemptIndex || retrieval.outcome !== usage.outcome) throw new Error("Attempt audit identities must match");
     await this.executor.query(
-      `insert into public.retrieval_logs (
-         owner_id, run_id, step_id, query_terms, candidate_count,
-         selected_memory_ids, rejection_reasons, memory_tokens, task_tokens, duration_ms
-       ) values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)`,
-      [log.ownerId, log.runId, log.stepId, log.queryTerms, log.candidateCount, log.selectedMemoryIds, log.rejectionReasons, log.memoryTokens, log.taskTokens, log.durationMs],
-    );
-  }
-
-  async saveUsageRecord(record: UsageRecord): Promise<void> {
-    await this.executor.query(
-      `insert into public.usage_records (
-         owner_id, run_id, step_id, model, request_class,
-         input_tokens, cached_input_tokens, output_tokens
-       ) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [record.ownerId, record.runId, record.stepId, record.model, record.requestClass, record.inputTokens, record.cachedInputTokens, record.outputTokens],
+      "select private.save_attempt_audit($1, $2, $3, $4, $5, $6, $7::text[], $8, $9::uuid[], $10::jsonb, $11, $12, $13, $14, $15, $16, $17, $18)",
+      [retrieval.ownerId, retrieval.runId, retrieval.requestKey, retrieval.attemptIndex, retrieval.stepId, retrieval.outcome, retrieval.queryTerms, retrieval.candidateCount, retrieval.selectedMemoryIds, retrieval.rejectionReasons, retrieval.memoryTokens, retrieval.taskTokens, retrieval.durationMs, usage.model, usage.requestClass, usage.inputTokens, usage.cachedInputTokens, usage.outputTokens],
     );
   }
 }

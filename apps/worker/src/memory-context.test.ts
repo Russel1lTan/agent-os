@@ -69,7 +69,7 @@ class RecordingRuntime implements ModelRuntime {
   async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
     this.requests.push(request as GenerateRequest<unknown>);
     const usage = { inputTokens: 30, cachedInputTokens: 3, outputTokens: 12 };
-    await request.onAttempt?.({ requestClass: request.purpose, outcome: "succeeded", usage });
+    await request.onAttempt?.({ attemptIndex: 0, requestClass: request.purpose, outcome: "succeeded", usage });
     return { value: request.schema.parse(this.responses.shift()) as T, usage };
   }
 }
@@ -99,8 +99,7 @@ class InMemoryStore implements ExecuteRunStore {
 class InMemoryAudits {
   readonly retrievalLogs: Array<Record<string, unknown>> = [];
   readonly usageRecords: Array<Record<string, unknown>> = [];
-  async saveRetrievalLog(log: Record<string, unknown>) { this.retrievalLogs.push(log); }
-  async saveUsageRecord(record: Record<string, unknown>) { this.usageRecords.push(record); }
+  async saveAttemptAudit(audit: { retrieval: Record<string, unknown>; usage: Record<string, unknown> }) { this.retrievalLogs.push(audit.retrieval); this.usageRecords.push(audit.usage); }
 }
 
 class RepairingRuntime extends RecordingRuntime {
@@ -108,10 +107,10 @@ class RepairingRuntime extends RecordingRuntime {
     const requestIndex = this.requests.length;
     this.requests.push(request as GenerateRequest<unknown>);
     if (requestIndex === 0) {
-      await request.onAttempt?.({ requestClass: "planning", outcome: "schema_invalid", usage: { inputTokens: 11, cachedInputTokens: 1, outputTokens: 2 } });
-      await request.onAttempt?.({ requestClass: "repair", outcome: "succeeded", usage: { inputTokens: 7, cachedInputTokens: 0, outputTokens: 3 } });
+      await request.onAttempt?.({ attemptIndex: 0, requestClass: "planning", outcome: "schema_invalid", usage: { inputTokens: 11, cachedInputTokens: 1, outputTokens: 2 } });
+      await request.onAttempt?.({ attemptIndex: 1, requestClass: "repair", outcome: "succeeded", usage: { inputTokens: 7, cachedInputTokens: 0, outputTokens: 3 } });
     } else {
-      await request.onAttempt?.({ requestClass: request.purpose, outcome: "succeeded", usage: { inputTokens: 5, cachedInputTokens: 0, outputTokens: 2 } });
+      await request.onAttempt?.({ attemptIndex: 0, requestClass: request.purpose, outcome: "succeeded", usage: { inputTokens: 5, cachedInputTokens: 0, outputTokens: 2 } });
     }
     return { value: request.schema.parse(this.responses.shift()) as T, usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } };
   }
@@ -166,6 +165,7 @@ describe("memory execution context", () => {
     expect(audits.retrievalLogs).toHaveLength(4);
     expect(audits.usageRecords).toHaveLength(4);
     expect(audits.usageRecords.map((record) => record.requestClass)).toEqual(["planning", "repair", "execution", "synthesis"]);
+    expect(audits.retrievalLogs.map((record) => [record.requestKey, record.attemptIndex, record.outcome])).toEqual([["planning", 0, "schema_invalid"], ["planning", 1, "succeeded"], ["step:research:execution", 0, "succeeded"], ["synthesis", 0, "succeeded"]]);
     expect(candidateLoads).toBe(3);
     expect(audits.retrievalLogs[0]).toMatchObject({ candidateCount: 1, selectedMemoryIds: [selected.id] });
     expect(audits.retrievalLogs[1]).toMatchObject({ candidateCount: 1, selectedMemoryIds: [selected.id] });
@@ -188,7 +188,7 @@ describe("memory execution context", () => {
     const audits = new InMemoryAudits();
     const runtime: ModelRuntime = {
       async generate(request) {
-        await request.onAttempt?.({ requestClass: "planning", outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } });
+        await request.onAttempt?.({ attemptIndex: 0, requestClass: "planning", outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } });
         throw new Error("provider unavailable");
       },
     };
@@ -197,5 +197,24 @@ describe("memory execution context", () => {
 
     expect(audits.retrievalLogs).toHaveLength(1);
     expect(audits.usageRecords).toEqual([expect.objectContaining({ requestClass: "planning", inputTokens: 0, outputTokens: 0 })]);
+  });
+
+  it("uses the same attempt identity when a failed planning delivery is retried", async () => {
+    const audits = new InMemoryAudits();
+    const runtime: ModelRuntime = {
+      async generate(request) {
+        await request.onAttempt?.({ attemptIndex: 0, requestClass: "planning", outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } });
+        throw new Error("temporary provider failure");
+      },
+    };
+
+    for (let delivery = 0; delivery < 2; delivery += 1) {
+      await expect(executeClaimedRun({ runtime, store: new InMemoryStore(executionRecord()), memory: { listCandidates: async () => [], save: async (item) => item }, audits }, { ...queueItem, id: `delivery-${delivery}`, idempotencyKey: `delivery-${delivery}` })).rejects.toThrow("temporary provider failure");
+    }
+
+    expect(audits.retrievalLogs.map((log) => [log.runId, log.requestKey, log.attemptIndex, log.outcome])).toEqual([
+      [RUN_ID, "planning", 0, "provider_error"],
+      [RUN_ID, "planning", 0, "provider_error"],
+    ]);
   });
 });

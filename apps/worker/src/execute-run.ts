@@ -164,14 +164,15 @@ async function persistAttempt(
   audits: RunAuditRepository,
   run: RunExecutionRecord,
   stepId: string | null,
+  requestKey: string,
   model: string,
   context: MemoryContext,
   attempt: ModelAttempt,
 ): Promise<void> {
-  await Promise.all([
-    audits.saveRetrievalLog({ ownerId: run.ownerId, runId: run.id, stepId, queryTerms: context.queryTerms, candidateCount: context.candidateCount, selectedMemoryIds: context.selectedMemoryIds, rejectionReasons: context.rejectionReasons, memoryTokens: context.memoryTokens, taskTokens: context.taskTokens, durationMs: context.durationMs }),
-    audits.saveUsageRecord({ ownerId: run.ownerId, runId: run.id, stepId, model, requestClass: attempt.requestClass, ...attempt.usage }),
-  ]);
+  await audits.saveAttemptAudit({
+    retrieval: { ownerId: run.ownerId, runId: run.id, stepId, requestKey, attemptIndex: attempt.attemptIndex, outcome: attempt.outcome, queryTerms: context.queryTerms, candidateCount: context.candidateCount, selectedMemoryIds: context.selectedMemoryIds, rejectionReasons: context.rejectionReasons, memoryTokens: context.memoryTokens, taskTokens: context.taskTokens, durationMs: context.durationMs },
+    usage: { ownerId: run.ownerId, runId: run.id, stepId, requestKey, attemptIndex: attempt.attemptIndex, outcome: attempt.outcome, model, requestClass: attempt.requestClass, ...attempt.usage },
+  });
 }
 
 async function stopIfRequested(
@@ -233,7 +234,7 @@ export async function executeClaimedRun(
       { role: "system", content: coordinator.systemPrompt },
       { role: "user", content: planningContext.content },
     ],
-    onAttempt: (attempt) => persistAttempt(audits, run, null, coordinator.model.model, planningContext, attempt),
+    onAttempt: (attempt) => persistAttempt(audits, run, null, "planning", coordinator.model.model, planningContext, attempt),
   });
   const plan = validateCoordinatorPlan(planResult.value, run.snapshot);
   await store.savePlan(plan);
@@ -268,7 +269,7 @@ export async function executeClaimedRun(
         { role: "system", content: agent.systemPrompt },
         { role: "user", content: executionContext.content },
       ],
-      onAttempt: (attempt) => persistAttempt(audits, run, step.id, agent.model.model, executionContext, attempt),
+      onAttempt: (attempt) => persistAttempt(audits, run, step.id, `step:${step.id}:execution`, agent.model.model, executionContext, attempt),
     });
     completedOutputs.set(step.id, result.value.output);
     await store.completeStep(step.id, result.value.output);
@@ -297,7 +298,7 @@ export async function executeClaimedRun(
       { role: "system", content: coordinator.systemPrompt },
       { role: "user", content: synthesisContext.content },
     ],
-    onAttempt: (attempt) => persistAttempt(audits, run, null, coordinator.model.model, synthesisContext, attempt),
+    onAttempt: (attempt) => persistAttempt(audits, run, null, "synthesis", coordinator.model.model, synthesisContext, attempt),
   });
   await store.saveFinalOutput(synthesis.value.output);
   await store.transition({ type: "COMPLETE" }, "run_completed");

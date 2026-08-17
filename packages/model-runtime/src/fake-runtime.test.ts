@@ -9,6 +9,6 @@ describe("FakeRuntime", () => {
     const result = await new FakeRuntime([{ answer: "Done" }]).generate({ purpose: "planning", model: "demo", messages: [], schema: z.object({ answer: z.string() }), onAttempt: (attempt) => { attempts.push(attempt); } });
 
     expect(result.value).toEqual({ answer: "Done" });
-    expect(attempts).toEqual([{ requestClass: "planning", outcome: "succeeded", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } }]);
+    expect(attempts).toEqual([{ attemptIndex: 0, requestClass: "planning", outcome: "succeeded", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } }]);
   });
 });

@@ -17,6 +17,7 @@ test("requires an explicit reviewed save before completed demo output becomes du
   await expect(page.getByText("No saved memory yet.")).toBeVisible();
   await page.goto(`/runs/${runId}`);
   await page.getByRole("textbox", { name: "Summary" }).fill("Reviewed evidence brief guidance");
+  await page.getByRole("combobox", { name: "Scope" }).selectOption("team:44444444-4444-4444-8444-444444444444");
   await page.getByRole("textbox", { name: "Tags" }).fill("evidence, brief");
   await page.getByRole("spinbutton", { name: "Importance" }).fill("0.8");
   await page.getByRole("button", { name: "Save memory" }).click();
@@ -29,7 +30,7 @@ test("requires an explicit reviewed save before completed demo output becomes du
   await page.reload();
   await expect(page.getByText("Reviewed evidence brief guidance")).toBeVisible();
   await expect(page.getByText(`Source run: ${runId}`)).toBeVisible();
-  await expect(page.getByText("Global · importance 0.8")).toBeVisible();
+  await expect(page.getByText("team · 44444444-4444-4444-8444-444444444444 · importance 0.8")).toBeVisible();
 
   await page.goto("/tasks/new");
   await page.getByLabel("Team", { exact: true }).selectOption("44444444-4444-4444-8444-444444444444");
@@ -40,8 +41,10 @@ test("requires an explicit reviewed save before completed demo output becomes du
   expect((await request.post(`/api/demo/runs/${laterRunId}/complete`)).status()).toBe(204);
   await page.goto("/memory");
   const audit = page.getByLabel("Retrieval audit");
-  await expect(audit.getByText("1 selected of 1 candidates")).toBeVisible();
-  const memoryTokens = Number((await audit.getByText(/memory tokens/).first().textContent())?.match(/(\d+) memory tokens/)?.[1]);
+  const laterAudit = audit.getByRole("article").filter({ hasText: `Run: ${laterRunId}` });
+  await expect(laterAudit).toHaveCount(3);
+  await expect(laterAudit.first().getByText("1 selected of 1 candidates")).toBeVisible();
+  const memoryTokens = Number((await laterAudit.first().getByText(/memory tokens/).textContent())?.match(/(\d+) memory tokens/)?.[1]);
   expect(memoryTokens).toBeLessThanOrEqual(2_400);
 
   await page.goto("/tasks/new");
@@ -52,5 +55,7 @@ test("requires an explicit reviewed save before completed demo output becomes du
   const irrelevantRunId = page.url().split("/").at(-1)!;
   expect((await request.post(`/api/demo/runs/${irrelevantRunId}/complete`)).status()).toBe(204);
   await page.goto("/memory");
-  await expect(audit.getByText("0 selected of 1 candidates")).toBeVisible();
+  const irrelevantAudit = page.getByLabel("Retrieval audit").getByRole("article").filter({ hasText: `Run: ${irrelevantRunId}` });
+  await expect(irrelevantAudit).toHaveCount(3);
+  await expect(irrelevantAudit.first().getByText("0 selected of 1 candidates")).toBeVisible();
 });
