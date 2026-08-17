@@ -99,3 +99,8 @@ revoke all on function private.save_attempt_audit(
   uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb,
   integer, integer, integer, text, text, integer, integer, integer
 ) from public, anon, authenticated;
+
+grant execute on function private.save_attempt_audit(
+  uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb,
+  integer, integer, integer, text, text, integer, integer, integer
+) to service_role;

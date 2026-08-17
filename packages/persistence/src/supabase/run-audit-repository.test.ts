@@ -15,6 +15,6 @@ describe("SupabaseRunAuditRepository", () => {
       usage: { ownerId: OWNER_ID, runId: RUN_ID, stepId: null, requestKey: "planning", attemptIndex: 0, outcome: "provider_error", model: "gpt-5", requestClass: "planning", inputTokens: 7, cachedInputTokens: 1, outputTokens: 2 },
     });
 
-    expect(calls).toEqual([expect.objectContaining({ text: expect.stringContaining("private.save_attempt_audit"), parameters: expect.arrayContaining([OWNER_ID, RUN_ID, "planning", 0, null, "provider_error", ["evidence"], 2, [], [{ id: "80000000-0000-4000-8000-000000000001", reason: "irrelevant" }], 0, 44, 3, "gpt-5", "planning", 7, 1, 2]) })]);
+    expect(calls).toEqual([expect.objectContaining({ text: expect.stringContaining("private.save_attempt_audit"), parameters: expect.arrayContaining([OWNER_ID, RUN_ID, "planning", 0, null, "provider_error", ["evidence"], 2, [], JSON.stringify([{ id: "80000000-0000-4000-8000-000000000001", reason: "irrelevant" }]), 0, 44, 3, "gpt-5", "planning", 7, 1, 2]) })]);
   });
 });

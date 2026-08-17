@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, private, extensions;
 
-select plan(6);
+select plan(10);
 
 insert into auth.users (id, email)
 values ('10000000-0000-4000-8000-000000000090', 'attempt-audit@example.com');
@@ -47,6 +47,11 @@ select throws_ok(
   'invalid usage record rolls back the paired retrieval insert'
 );
 select is((select count(*)::integer from public.retrieval_logs where run_id = '60000000-0000-4000-8000-000000000090' and request_key = 'atomic-failure'), 0, 'failed atomic attempt leaves no retrieval row');
+
+select ok(has_function_privilege('service_role', 'private.save_attempt_audit(uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'service_role can execute the private audit function');
+select ok(not has_function_privilege('anon', 'private.save_attempt_audit(uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'anon cannot execute the private audit function');
+select ok(not has_function_privilege('authenticated', 'private.save_attempt_audit(uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'authenticated cannot execute the private audit function');
+select ok(not has_function_privilege('public', 'private.save_attempt_audit(uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'PUBLIC cannot execute the private audit function');
 
 select * from finish();
 rollback;
