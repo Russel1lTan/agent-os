@@ -75,3 +75,9 @@ Compiled successfully; TypeScript passed; routes include /tasks/new, /runs/[runI
 - Team selection now displays and initializes the selected team's configured memory allowance, retaining the 15% default before selection and warning only above 15%.
 - `npx supabase test db`: PASS (5 files, 73 tests). `npx supabase db lint --level warning`: no schema errors.
 - Web tests (14), deterministic E2E (1), typecheck, lint, and build passed after the fixes. The E2E remains jsdom rather than browser Playwright; a real browser/server-action harness is still outstanding.
+
+## Browser E2E follow-up
+
+- Replaced the jsdom workflow with Playwright. It starts the real Next app in `AGENT_OS_DEMO_MODE=1`, submits the actual `/tasks/new` form through its Server Action, invokes a demo-only non-production completion endpoint, reloads `/runs/[runId]`, and verifies the persisted completed output.
+- Demo runs now use a typed `globalThis` singleton so the runtime survives Next module boundaries. The completion endpoint returns 404 unless demo mode is enabled and the process is not production.
+- `npm run e2e -- tests/e2e/run-workflow.spec.ts`: PASS (1 browser test).

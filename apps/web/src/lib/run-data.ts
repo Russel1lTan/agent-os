@@ -10,7 +10,8 @@ export type RunDetail = {
   events: TimelineEvent[]; steps: TimelineStep[]; usage: UsageRecord[];
 };
 
-const demoRuns = new Map<string, RunDetail>();
+const DEMO_RUNS_KEY = "__agentOsDemoRuns";
+const demoRuns = ((globalThis as typeof globalThis & { [DEMO_RUNS_KEY]?: Map<string, RunDetail> })[DEMO_RUNS_KEY] ??= new Map<string, RunDetail>());
 
 function mapDetail(run: Record<string, unknown>, events: Record<string, unknown>[], steps: Record<string, unknown>[], usage: Record<string, unknown>[]): RunDetail {
   const task = run.tasks as { goal?: string } | { goal?: string }[] | null;
@@ -58,4 +59,12 @@ export async function controlRun(ownerId: string, runId: string, action: "pause"
   const { error } = await client.rpc("control_run", { p_run_id: runId, p_expected_version: version, p_action: action });
   if (error?.code === "40001") return { ok: false, stale: true };
   return error ? { ok: false, stale: false, message: error.message } : { ok: true, stale: false };
+}
+
+export async function completeDemoRun(runId: string) {
+  if (!isDemoMode() || process.env.NODE_ENV === "production") throw new Error("Not found");
+  const run = demoRuns.get(runId); if (!run) throw new Error("Run not found");
+  run.status = "completed"; run.version += 1; run.finalOutput = "Deterministic brief";
+  run.steps = [{ id: `${runId}-step`, position: 0, objective: run.goal, status: "completed", output: "Deterministic brief", assigneeName: "Research lead", attemptCount: 1 }];
+  run.events.push({ sequence: run.events.length + 1, eventType: "run_completed", createdAt: new Date().toISOString(), payload: {} });
 }

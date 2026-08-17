@@ -8,7 +8,7 @@
     "packages/*"
   ],
   "scripts": {
-    "e2e": "vitest --configLoader native --config vitest.e2e.config.ts --run",
+    "e2e": "playwright test",
     "test": "vitest --configLoader native",
     "typecheck": "tsc -p tsconfig.typecheck.json --pretty false && npm run typecheck --workspace @agent-os/web"
   },
@@ -17,6 +17,7 @@
     "npm": ">=11.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.58.2",
     "@types/node": "^24.13.3",
     "supabase": "2.114.0",
     "typescript": "^5.9.3",
