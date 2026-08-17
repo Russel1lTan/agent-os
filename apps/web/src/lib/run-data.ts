@@ -14,6 +14,17 @@ export type RunDetail = {
   events: TimelineEvent[]; steps: TimelineStep[]; usage: UsageRecord[]; memoryScopes: Array<{ type: "global" } | { type: "agent" | "team"; id: string }>;
 };
 
+
+export type DashboardHealth = {
+  runtime: "Fake runtime" | "Server runtime";
+  observedRuns: number;
+  activeRuns: number;
+  completedRuns: number;
+  failedRuns: number;
+  queuedItems: number;
+  usageRequests: number;
+};
+
 type DemoRunDetail = RunDetail & { ownerId: string; teamId: string };
 
 const DEMO_RUNS_KEY = "__agentOsDemoRuns";
@@ -31,7 +42,6 @@ export function mapDetail(run: Record<string, unknown>, events: Record<string, u
     memoryScopes: [{ type: "global" }, ...(snapshot?.agents ?? []).map((agent) => ({ type: "agent" as const, id: agent.id })), ...(snapshot?.team?.id ? [{ type: "team" as const, id: snapshot.team.id }] : [])],
   };
 }
-
 export async function loadRunDetail(ownerId: string, runId: string): Promise<RunDetail | null> {
   if (isDemoMode()) { const run = demoRuns.get(runId); return run?.ownerId === ownerId ? structuredClone(run) : null; }
   const client = await createClient();
@@ -43,6 +53,27 @@ export async function loadRunDetail(ownerId: string, runId: string): Promise<Run
   ]);
   if (error ?? eventError ?? stepError ?? usageError) throw new Error((error ?? eventError ?? stepError ?? usageError)?.message);
   return run ? mapDetail(run as Record<string, unknown>, (events ?? []) as Record<string, unknown>[], (steps ?? []) as Record<string, unknown>[], (usage ?? []) as Record<string, unknown>[]) : null;
+}
+
+
+function healthFromRuns(runs: Array<{ status: RunStatus }>, runtime: DashboardHealth["runtime"], queuedItems: number, usageRequests: number): DashboardHealth {
+  const terminal = new Set<RunStatus>(["completed", "failed", "cancelled"]);
+  return { runtime, observedRuns: runs.length, activeRuns: runs.filter((run) => !terminal.has(run.status)).length, completedRuns: runs.filter((run) => run.status === "completed").length, failedRuns: runs.filter((run) => run.status === "failed").length, queuedItems, usageRequests };
+}
+
+export async function loadDashboardHealth(ownerId: string): Promise<DashboardHealth> {
+  if (isDemoMode()) {
+    const runs = [...demoRuns.values()].filter((run) => run.ownerId === ownerId);
+    return healthFromRuns(runs, "Fake runtime", runs.filter((run) => run.status === "queued").length, runs.reduce((total, run) => total + run.usage.length, 0));
+  }
+  const client = await createClient();
+  const [{ data: runs, error: runError }, { count: queuedItems, error: queueError }, { count: usageRequests, error: usageError }] = await Promise.all([
+    client.from("runs").select("status").eq("owner_id", ownerId),
+    client.from("queue_items").select("id", { count: "exact", head: true }).eq("owner_id", ownerId).eq("status", "queued"),
+    client.from("usage_records").select("id", { count: "exact", head: true }).eq("owner_id", ownerId),
+  ]);
+  if (runError ?? queueError ?? usageError) throw new Error((runError ?? queueError ?? usageError)?.message);
+  return healthFromRuns((runs ?? []) as Array<{ status: RunStatus }>, "Server runtime", queuedItems ?? 0, usageRequests ?? 0);
 }
 
 export async function submitTaskRun(ownerId: string, input: { teamId: string; goal: string; inputTokenBudget: number; memoryBudgetPercent: number }) {

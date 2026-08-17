@@ -16,7 +16,6 @@
   color: var(--ink);
   background: #fff;
 }
-
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; background: #fff; }
 button, input, textarea, select { font: inherit; }
@@ -99,6 +98,8 @@ a { color: inherit; text-decoration: none; }
 .token-usage, .final-output { padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }.token-usage dl { display: grid; gap: 12px; margin: 16px 0 0; }.token-usage dl div { display: flex; justify-content: space-between; gap: 16px; }.token-usage dt { color: var(--muted); font-size: 12px; }.token-usage dd { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }.final-output { margin-top: 18px; }.final-output h2 { margin: 0; font-size: 14px; }
 .save-memory { display: grid; gap: 12px; margin-top: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }.memory-audit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 42px; padding-top: 32px; }.memory-list { display: grid; border-top: 1px solid var(--line); }.memory-list article { padding: 14px 4px; border-bottom: 1px solid var(--line); }.memory-list article > div { display: grid; gap: 4px; }.memory-list strong { font-size: 13px; }.memory-list span, .memory-list p, .memory-list small { color: var(--muted); font-size: 12px; line-height: 1.55; }.memory-list p { margin: 8px 0; }
 
+.health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; padding-top: 32px; }.health-panel { min-height: 164px; padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }.health-panel .section-heading { margin-bottom: 26px; }.health-panel .status-dot { margin: 0; }.health-panel strong { display: block; font-size: 20px; letter-spacing: -.025em; }.health-panel p { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+
 @media (max-width: 880px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { position: static; width: 100%; height: auto; padding: 14px 18px; flex-direction: row; align-items: center; gap: 18px; }
@@ -111,6 +112,7 @@ a { color: inherit; text-decoration: none; }
   .workspace-grid { grid-template-columns: 1fr; }
   .run-detail-grid { grid-template-columns: 1fr; }
   .memory-audit { grid-template-columns: 1fr; }
+  .health-grid { grid-template-columns: 1fr; }
   .editor-panel { padding: 0; }
 }
 

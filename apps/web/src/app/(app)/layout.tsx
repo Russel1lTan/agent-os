@@ -1,9 +1,15 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { AgentsIcon, SkillsIcon, TeamsIcon } from "@/components/icons";
+import {
+  AgentsIcon,
+  DashboardIcon,
+  SkillsIcon,
+  TeamsIcon,
+} from "@/components/icons";
 
 const navigation = [
+  { href: "/dashboard", label: "Dashboard", icon: DashboardIcon },
   { href: "/tasks/new", label: "Tasks", icon: TeamsIcon },
   { href: "/agents", label: "Agents", icon: AgentsIcon },
   { href: "/skills", label: "Skills", icon: SkillsIcon },

@@ -97,6 +97,7 @@ class InMemoryRunStore implements ExecuteRunStore {
   readonly controlRequests: Array<"pause" | "cancel"> = [];
   plan: unknown = null;
   finalOutput: string | null = null;
+  recoveryState: { plan: unknown; steps: Array<{ id: string; status: string; output: string | null }> } | null = null;
 
   constructor(readonly run: RunExecutionRecord) {}
 
@@ -106,6 +107,10 @@ class InMemoryRunStore implements ExecuteRunStore {
 
   async isIdempotencyComplete(key: string): Promise<boolean> {
     return this.completedKeys.has(key);
+  }
+
+  async loadRecoveryState() {
+    return this.recoveryState;
   }
 
   async transition(
@@ -165,6 +170,41 @@ const emptyAudits = {
 };
 
 describe("executeClaimedRun", () => {
+  it("reuses durable completed steps after an expired lease restarts a running run", async () => {
+    const runtime = new FakeRuntime([
+      { output: "Review result" },
+      { output: "Final answer" },
+    ]);
+    const record = executionRecord();
+    record.state = { status: "running", version: 4 };
+    const store = new InMemoryRunStore(record);
+    store.outputs.set("research", "Research result");
+    store.recoveryState = {
+      plan: {
+        steps: [
+          { id: "research", agentId: RESEARCHER_ID, objective: "Research the evidence", completionCriteria: "Return relevant evidence", dependsOn: [] },
+          { id: "review", agentId: COORDINATOR_ID, objective: "Review the research", completionCriteria: "Identify weaknesses", dependsOn: ["research"] },
+        ],
+      },
+      steps: [
+        { id: "research", status: "completed", output: "Research result" },
+        { id: "review", status: "running", output: "Partial review" },
+      ],
+    };
+    const queueItem: QueueItem = {
+      id: "70000000-0000-4000-8000-000000000004", ownerId: OWNER_ID, runId: RUN_ID,
+      stepId: null, idempotencyKey: `run:${RUN_ID}:recovery`, attemptCount: 2, leaseOwner: "worker-b",
+      leaseExpiresAt: "2026-08-17T01:01:00.000Z", payload: {},
+    };
+
+    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
+
+    expect(runtime.requestCount).toBe(2);
+    expect(store.outputs).toEqual(new Map([["research", "Research result"], ["review", "Review result"]]));
+    expect(store.events).toEqual(["step_started", "step_completed", "synthesis_started", "run_completed"]);
+    expect(store.run.state).toEqual({ status: "completed", version: 6 });
+  });
+
   it("plans, delegates sequentially, synthesizes, and ignores redelivery", async () => {
     const runtime = new FakeRuntime([
       {
