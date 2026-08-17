@@ -1,0 +1,61 @@
+import type { RunStatus } from "@agent-os/domain";
+
+import { isDemoMode } from "./auth";
+import { createClient } from "./supabase/server";
+import type { TimelineEvent, TimelineStep } from "@/features/runs/run-timeline";
+
+export type UsageRecord = { inputTokens: number; cachedInputTokens: number; outputTokens: number };
+export type RunDetail = {
+  id: string; goal: string; status: RunStatus; version: number; inputTokenBudget: number; memoryBudgetPercent: number; finalOutput: string | null;
+  events: TimelineEvent[]; steps: TimelineStep[]; usage: UsageRecord[];
+};
+
+const demoRuns = new Map<string, RunDetail>();
+
+function mapDetail(run: Record<string, unknown>, events: Record<string, unknown>[], steps: Record<string, unknown>[], usage: Record<string, unknown>[]): RunDetail {
+  const task = run.tasks as { goal?: string } | { goal?: string }[] | null;
+  return {
+    id: String(run.id), goal: Array.isArray(task) ? String(task[0]?.goal ?? "") : String(task?.goal ?? ""), status: run.status as RunStatus, version: Number(run.version), inputTokenBudget: Number(run.input_token_budget), memoryBudgetPercent: Number(run.memory_budget_percent), finalOutput: typeof run.final_output === "string" ? run.final_output : null,
+    events: events.map((event) => ({ sequence: Number(event.sequence), eventType: String(event.event_type), createdAt: String(event.created_at), payload: (event.payload ?? {}) as Record<string, unknown> })),
+    steps: steps.map((step) => ({ id: String(step.id), position: Number(step.position), objective: String(step.objective), status: step.status as TimelineStep["status"], output: typeof step.output === "string" ? step.output : null })),
+    usage: usage.map((record) => ({ inputTokens: Number(record.input_tokens), cachedInputTokens: Number(record.cached_input_tokens), outputTokens: Number(record.output_tokens) })),
+  };
+}
+
+export async function loadRunDetail(ownerId: string, runId: string): Promise<RunDetail | null> {
+  if (isDemoMode()) return structuredClone(demoRuns.get(runId) ?? null);
+  const client = await createClient();
+  const [{ data: run, error }, { data: events, error: eventError }, { data: steps, error: stepError }, { data: usage, error: usageError }] = await Promise.all([
+    client.from("runs").select("id, status, version, input_token_budget, memory_budget_percent, final_output, tasks!inner(goal)").eq("owner_id", ownerId).eq("id", runId).maybeSingle(),
+    client.from("run_events").select("sequence, event_type, created_at, payload").eq("owner_id", ownerId).eq("run_id", runId).order("sequence"),
+    client.from("run_steps").select("id, position, objective, status, output").eq("owner_id", ownerId).eq("run_id", runId).order("position"),
+    client.from("usage_records").select("input_tokens, cached_input_tokens, output_tokens").eq("owner_id", ownerId).eq("run_id", runId),
+  ]);
+  if (error ?? eventError ?? stepError ?? usageError) throw new Error((error ?? eventError ?? stepError ?? usageError)?.message);
+  return run ? mapDetail(run as Record<string, unknown>, (events ?? []) as Record<string, unknown>[], (steps ?? []) as Record<string, unknown>[], (usage ?? []) as Record<string, unknown>[]) : null;
+}
+
+export async function submitTaskRun(ownerId: string, input: { teamId: string; goal: string; inputTokenBudget: number; memoryBudgetPercent: number }) {
+  if (isDemoMode()) {
+    const id = crypto.randomUUID();
+    demoRuns.set(id, { id, goal: input.goal, status: "queued", version: 0, inputTokenBudget: input.inputTokenBudget, memoryBudgetPercent: input.memoryBudgetPercent, finalOutput: null, events: [{ sequence: 1, eventType: "task_queued", createdAt: new Date().toISOString(), payload: {} }], steps: [], usage: [] });
+    return id;
+  }
+  const client = await createClient();
+  const { data, error } = await client.rpc("create_task_run", { p_team_id: input.teamId, p_goal: input.goal, p_input_token_budget: input.inputTokenBudget, p_memory_budget_percent: input.memoryBudgetPercent });
+  if (error || typeof data !== "string") throw new Error(error?.message ?? "Run could not be created");
+  return data;
+}
+
+export async function controlRun(ownerId: string, runId: string, action: "pause" | "resume" | "cancel", version: number) {
+  if (isDemoMode()) {
+    const run = demoRuns.get(runId); if (!run || run.id !== runId) throw new Error("Run not found");
+    if (run.version !== version) return { ok: false, stale: true };
+    run.status = action === "pause" ? "pause_requested" : action === "cancel" ? "cancel_requested" : "queued"; run.version += 1;
+    return { ok: true, stale: false };
+  }
+  const client = await createClient();
+  const { error } = await client.rpc("control_run", { p_run_id: runId, p_expected_version: version, p_action: action });
+  if (error?.code === "40001") return { ok: false, stale: true };
+  return error ? { ok: false, stale: false, message: error.message } : { ok: true, stale: false };
+}

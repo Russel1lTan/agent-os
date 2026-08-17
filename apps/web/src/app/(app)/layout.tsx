@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { AgentsIcon, SkillsIcon, TeamsIcon } from "@/components/icons";
 
 const navigation = [
+  { href: "/tasks/new", label: "Tasks", icon: TeamsIcon },
   { href: "/agents", label: "Agents", icon: AgentsIcon },
   { href: "/skills", label: "Skills", icon: SkillsIcon },
   { href: "/teams", label: "Teams", icon: TeamsIcon },
