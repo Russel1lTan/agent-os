@@ -81,3 +81,9 @@ Compiled successfully; TypeScript passed; routes include /tasks/new, /runs/[runI
 - Replaced the jsdom workflow with Playwright. It starts the real Next app in `AGENT_OS_DEMO_MODE=1`, submits the actual `/tasks/new` form through its Server Action, invokes a demo-only non-production completion endpoint, reloads `/runs/[runId]`, and verifies the persisted completed output.
 - Demo runs now use a typed `globalThis` singleton so the runtime survives Next module boundaries. The completion endpoint returns 404 unless demo mode is enabled and the process is not production.
 - `npm run e2e -- tests/e2e/run-workflow.spec.ts`: PASS (1 browser test).
+
+## Event stream and frozen attribution follow-up
+
+- Event transport now latches concurrent notifications, drains all full 100-event pages, deduplicates by sequence, and resets the polling handle after stopping so later disconnects restart fallback polling.
+- Historical assignees are resolved from each run's immutable `config_snapshot` rather than mutable `agents` rows.
+- Focused timeline tests, typecheck, lint, and production build passed.
