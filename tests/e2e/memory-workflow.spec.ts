@@ -29,4 +29,28 @@ test("requires an explicit reviewed save before completed demo output becomes du
   await page.reload();
   await expect(page.getByText("Reviewed evidence brief guidance")).toBeVisible();
   await expect(page.getByText(`Source run: ${runId}`)).toBeVisible();
+  await expect(page.getByText("Global · importance 0.8")).toBeVisible();
+
+  await page.goto("/tasks/new");
+  await page.getByLabel("Team", { exact: true }).selectOption("44444444-4444-4444-8444-444444444444");
+  await page.getByLabel("Goal").fill("Prepare another evidence brief");
+  await page.getByRole("button", { name: "Queue task" }).click();
+  await page.waitForURL(/\/runs\//);
+  const laterRunId = page.url().split("/").at(-1)!;
+  expect((await request.post(`/api/demo/runs/${laterRunId}/complete`)).status()).toBe(204);
+  await page.goto("/memory");
+  const audit = page.getByLabel("Retrieval audit");
+  await expect(audit.getByText("1 selected of 1 candidates")).toBeVisible();
+  const memoryTokens = Number((await audit.getByText(/memory tokens/).first().textContent())?.match(/(\d+) memory tokens/)?.[1]);
+  expect(memoryTokens).toBeLessThanOrEqual(2_400);
+
+  await page.goto("/tasks/new");
+  await page.getByLabel("Team", { exact: true }).selectOption("44444444-4444-4444-8444-444444444444");
+  await page.getByLabel("Goal").fill("Draft a payroll policy");
+  await page.getByRole("button", { name: "Queue task" }).click();
+  await page.waitForURL(/\/runs\//);
+  const irrelevantRunId = page.url().split("/").at(-1)!;
+  expect((await request.post(`/api/demo/runs/${irrelevantRunId}/complete`)).status()).toBe(204);
+  await page.goto("/memory");
+  await expect(audit.getByText("0 selected of 1 candidates")).toBeVisible();
 });

@@ -54,6 +54,17 @@ function addUsage(
   };
 }
 
+function usageFor(response: OpenAIResponse): ModelUsage {
+  return addUsage(emptyUsage(), response);
+}
+
+async function emitAttempt<T>(
+  request: GenerateRequest<T>,
+  attempt: Parameters<NonNullable<GenerateRequest<T>["onAttempt"]>>[0],
+): Promise<void> {
+  await request.onAttempt?.(attempt);
+}
+
 function responseName(purpose: GenerateRequest<unknown>["purpose"]): string {
   return `agent_os_${purpose}`;
 }
@@ -89,9 +100,15 @@ export class OpenAIRuntime implements ModelRuntime {
           { signal: request.signal ?? null },
         );
       } catch (caught) {
+        await emitAttempt(request, {
+          requestClass: attempt === 0 ? request.purpose : "repair",
+          outcome: "provider_error",
+          usage: emptyUsage(),
+        });
         throw classifyOpenAIError(caught);
       }
 
+      const attemptUsage = usageFor(response);
       usage = addUsage(usage, response);
       if (
         response.incomplete_details?.reason === "content_filter"
@@ -100,6 +117,11 @@ export class OpenAIRuntime implements ModelRuntime {
             && item.content.some((part) => part.type === "refusal"),
         )
       ) {
+        await emitAttempt(request, {
+          requestClass: attempt === 0 ? request.purpose : "repair",
+          outcome: "policy",
+          usage: attemptUsage,
+        });
         throw new RuntimeError("policy");
       }
 
@@ -107,6 +129,11 @@ export class OpenAIRuntime implements ModelRuntime {
       try {
         decoded = JSON.parse(response.output_text) as unknown;
       } catch {
+        await emitAttempt(request, {
+          requestClass: attempt === 0 ? request.purpose : "repair",
+          outcome: "schema_invalid",
+          usage: attemptUsage,
+        });
         if (attempt === 0) {
           continue;
         }
@@ -115,8 +142,18 @@ export class OpenAIRuntime implements ModelRuntime {
 
       const parsed = request.schema.safeParse(decoded);
       if (parsed.success) {
+        await emitAttempt(request, {
+          requestClass: attempt === 0 ? request.purpose : "repair",
+          outcome: "succeeded",
+          usage: attemptUsage,
+        });
         return { value: parsed.data, usage };
       }
+      await emitAttempt(request, {
+        requestClass: attempt === 0 ? request.purpose : "repair",
+        outcome: "schema_invalid",
+        usage: attemptUsage,
+      });
     }
 
     throw new RuntimeError("invalid_output");

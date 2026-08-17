@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   calculateMemoryBudget,
+  estimateMemoryTokens,
   selectMemories,
   type MemoryItem,
 } from "./index.js";
@@ -39,6 +40,13 @@ describe("calculateMemoryBudget", () => {
 
   it("rounds down so a fractional token cannot exceed the limit", () => {
     expect(calculateMemoryBudget(999, 15)).toBe(149);
+  });
+});
+
+describe("estimateMemoryTokens", () => {
+  it("uses a conservative UTF-8 byte bound for CJK, URLs, and punctuation without whitespace", () => {
+    const serialized = "Selected memory:\n- https://例え.テスト/very-long-path?x=1&y=2\n- 連続した日本語の記憶";
+    expect(estimateMemoryTokens(serialized)).toBe(new TextEncoder().encode(serialized).length);
   });
 });
 

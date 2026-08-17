@@ -160,6 +160,11 @@ const emptyMemory = {
   async save<T>(item: T) { return item; },
 };
 
+const emptyAudits = {
+  async saveRetrievalLog() {},
+  async saveUsageRecord() {},
+};
+
 describe("executeClaimedRun", () => {
   it("plans, delegates sequentially, synthesizes, and ignores redelivery", async () => {
     const runtime = new FakeRuntime([
@@ -198,8 +203,8 @@ describe("executeClaimedRun", () => {
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store, memory: emptyMemory }, queueItem);
-    await executeClaimedRun({ runtime, store, memory: emptyMemory }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
 
     expect(store.run.state).toEqual({ status: "completed", version: 5 });
     expect(store.events).toEqual([
@@ -252,7 +257,7 @@ describe("executeClaimedRun", () => {
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store, memory: emptyMemory }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
 
     expect(store.run.state).toEqual({ status: "paused", version: 4 });
     expect(store.pausedQueueItems).toEqual(new Set([queueItem.id]));
@@ -288,7 +293,7 @@ describe("executeClaimedRun", () => {
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store, memory: emptyMemory }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
 
     expect(store.run.state).toEqual({ status: "cancelled", version: 4 });
     expect(store.completedKeys).toEqual(new Set([queueItem.idempotencyKey]));

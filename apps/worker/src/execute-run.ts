@@ -2,6 +2,7 @@ import {
   AgentStepResultSchema,
   CoordinatorPlanSchema,
   SynthesisResultSchema,
+  estimateMemoryTokens,
   selectMemories,
   validateCoordinatorPlan,
   type MemoryScopeRef,
@@ -9,8 +10,8 @@ import {
   type RunSnapshot,
   type RunState,
 } from "@agent-os/domain";
-import type { ModelRuntime } from "@agent-os/model-runtime";
-import type { MemoryRepository, QueueItem } from "@agent-os/persistence";
+import type { ModelAttempt, ModelRuntime } from "@agent-os/model-runtime";
+import type { MemoryRepository, QueueItem, RetrievalLog, RunAuditRepository, UsageRecord } from "@agent-os/persistence";
 
 export type RunExecutionRecord = {
   id: string;
@@ -22,29 +23,8 @@ export type RunExecutionRecord = {
   snapshot: Readonly<RunSnapshot>;
 };
 
-export type RetrievalAudit = {
-  ownerId: string;
-  runId: string;
-  stepId: string | null;
-  queryTerms: string[];
-  candidateCount: number;
-  selectedMemoryIds: string[];
-  rejectionReasons: Array<{ id: string; reason: string }>;
-  memoryTokens: number;
-  taskTokens: number;
-  durationMs: number;
-};
-
-export type UsageAudit = {
-  ownerId: string;
-  runId: string;
-  stepId: string | null;
-  model: string;
-  requestClass: "planning" | "execution" | "synthesis";
-  inputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-};
+export type RetrievalAudit = RetrievalLog;
+export type UsageAudit = UsageRecord;
 
 export interface ExecuteRunStore {
   findRun(runId: string): Promise<RunExecutionRecord | null>;
@@ -57,14 +37,13 @@ export interface ExecuteRunStore {
   getRequestedControl(): Promise<"pause" | "cancel" | null>;
   pauseQueueItem(queueItemId: string): Promise<void>;
   completeQueueItem(queueItemId: string, idempotencyKey: string): Promise<void>;
-  saveRetrievalLog(log: RetrievalAudit): Promise<void>;
-  saveUsageRecord(record: UsageAudit): Promise<void>;
 }
 
 export type ExecuteRunDependencies = {
   runtime: ModelRuntime;
   store: ExecuteRunStore;
   memory: MemoryRepository;
+  audits: RunAuditRepository;
 };
 
 function agentFor(
@@ -76,10 +55,6 @@ function agentFor(
     throw new Error(`Snapshot does not contain agent ${agentId}`);
   }
   return agent;
-}
-
-function estimateTokens(content: string): number {
-  return Math.max(1, content.trim().split(/\s+/).filter(Boolean).length);
 }
 
 function queryTerms(content: string): string[] {
@@ -117,54 +92,86 @@ function memoryBlock(summary: string[]): string {
   return `Selected memory:\n${summary.map((item) => `- ${item}`).join("\n")}`;
 }
 
+type MemoryContext = {
+  content: string;
+  queryTerms: string[];
+  candidateCount: number;
+  selectedMemoryIds: string[];
+  rejectionReasons: Array<{ id: string; reason: string }>;
+  memoryTokens: number;
+  taskTokens: number;
+  durationMs: number;
+};
+
+function packMemory(
+  selected: Awaited<ReturnType<MemoryRepository["listCandidates"]>>,
+  budgetTokens: number,
+): { block: string; ids: string[]; tokens: number; rejected: MemoryContext["rejectionReasons"] } {
+  const summaries: string[] = [];
+  const ids: string[] = [];
+  const rejected: MemoryContext["rejectionReasons"] = [];
+  for (const item of selected) {
+    const block = memoryBlock([...summaries, item.summary]);
+    if (estimateMemoryTokens(block) > budgetTokens) {
+      rejected.push({ id: item.id, reason: "budget_exceeded" });
+      continue;
+    }
+    summaries.push(item.summary);
+    ids.push(item.id);
+  }
+  const block = summaries.length === 0 ? "" : memoryBlock(summaries);
+  return { block, ids, tokens: block ? estimateMemoryTokens(block) : 0, rejected };
+}
+
 async function buildContext(
   run: RunExecutionRecord,
-  store: ExecuteRunStore,
   memory: MemoryRepository,
   input: {
     agentId: string;
     stepId: string | null;
     beforeGoal: string[];
   },
-): Promise<string> {
+): Promise<MemoryContext> {
   const taskContent = input.beforeGoal.filter(Boolean).join("\n");
   const startedAt = Date.now();
-  const selection = selectMemories(await memory.listCandidates(run.ownerId), {
+  const candidates = await memory.listCandidates(run.ownerId);
+  const terms = queryTerms(`${taskContent}\n${run.goal}`);
+  const selection = selectMemories(candidates, {
     ownerId: run.ownerId,
     allowedScopes: allowedScopes(run.snapshot, input.agentId),
-    queryTerms: queryTerms(`${taskContent}\n${run.goal}`),
+    queryTerms: terms,
     plannedInputTokens: run.inputTokenBudget,
     budgetPercent: memoryBudgetPercent(run, input.agentId),
     now: new Date().toISOString(),
   });
-  const selectedContext = selection.selected.length === 0
-    ? ""
-    : memoryBlock(selection.selected.map((item) => item.summary));
-  const content = [taskContent, selectedContext, `Goal: ${run.goal}`]
+  const packed = packMemory(selection.selected, selection.budgetTokens);
+  const content = [taskContent, packed.block, `Goal: ${run.goal}`]
     .filter(Boolean)
     .join("\n");
-
-  await store.saveRetrievalLog({
-    ownerId: run.ownerId,
-    runId: run.id,
-    stepId: input.stepId,
-    queryTerms: queryTerms(`${taskContent}\n${run.goal}`),
-    candidateCount: selection.candidateCount,
-    selectedMemoryIds: selection.selected.map((item) => item.id),
-    rejectionReasons: selection.rejected,
-    memoryTokens: selection.usedTokens,
-    taskTokens: estimateTokens(`${taskContent}\nGoal: ${run.goal}`),
+  return {
+    content,
+    queryTerms: terms,
+    candidateCount: candidates.length,
+    selectedMemoryIds: packed.ids,
+    rejectionReasons: [...selection.rejected, ...packed.rejected],
+    memoryTokens: packed.tokens,
+    taskTokens: estimateMemoryTokens(`${taskContent}\nGoal: ${run.goal}`),
     durationMs: Date.now() - startedAt,
-  });
-  return content;
+  };
 }
 
-async function saveUsage(
-  store: ExecuteRunStore,
+async function persistAttempt(
+  audits: RunAuditRepository,
   run: RunExecutionRecord,
-  input: Omit<UsageAudit, "ownerId" | "runId">,
+  stepId: string | null,
+  model: string,
+  context: MemoryContext,
+  attempt: ModelAttempt,
 ): Promise<void> {
-  await store.saveUsageRecord({ ownerId: run.ownerId, runId: run.id, ...input });
+  await Promise.all([
+    audits.saveRetrievalLog({ ownerId: run.ownerId, runId: run.id, stepId, queryTerms: context.queryTerms, candidateCount: context.candidateCount, selectedMemoryIds: context.selectedMemoryIds, rejectionReasons: context.rejectionReasons, memoryTokens: context.memoryTokens, taskTokens: context.taskTokens, durationMs: context.durationMs }),
+    audits.saveUsageRecord({ ownerId: run.ownerId, runId: run.id, stepId, model, requestClass: attempt.requestClass, ...attempt.usage }),
+  ]);
 }
 
 async function stopIfRequested(
@@ -193,7 +200,7 @@ export async function executeClaimedRun(
   dependencies: ExecuteRunDependencies,
   queueItem: QueueItem,
 ): Promise<void> {
-  const { runtime, store, memory } = dependencies;
+  const { runtime, store, memory, audits } = dependencies;
 
   if (await store.isIdempotencyComplete(queueItem.idempotencyKey)) {
     return;
@@ -210,7 +217,7 @@ export async function executeClaimedRun(
   );
 
   await store.transition({ type: "START_PLANNING" }, "planning_started");
-  const planningContext = await buildContext(run, store, memory, {
+  const planningContext = await buildContext(run, memory, {
     agentId: coordinator.id,
     stepId: null,
     beforeGoal: [
@@ -224,14 +231,9 @@ export async function executeClaimedRun(
     schema: CoordinatorPlanSchema,
     messages: [
       { role: "system", content: coordinator.systemPrompt },
-      { role: "user", content: planningContext },
+      { role: "user", content: planningContext.content },
     ],
-  });
-  await saveUsage(store, run, {
-    stepId: null,
-    model: coordinator.model.model,
-    requestClass: "planning",
-    ...planResult.usage,
+    onAttempt: (attempt) => persistAttempt(audits, run, null, coordinator.model.model, planningContext, attempt),
   });
   const plan = validateCoordinatorPlan(planResult.value, run.snapshot);
   await store.savePlan(plan);
@@ -249,7 +251,7 @@ export async function executeClaimedRun(
       .join("\n");
 
     await store.startStep(step.id, step.agentId);
-    const executionContext = await buildContext(run, store, memory, {
+    const executionContext = await buildContext(run, memory, {
       agentId: agent.id,
       stepId: step.id,
       beforeGoal: [
@@ -264,14 +266,9 @@ export async function executeClaimedRun(
       schema: AgentStepResultSchema,
       messages: [
         { role: "system", content: agent.systemPrompt },
-        { role: "user", content: executionContext },
+        { role: "user", content: executionContext.content },
       ],
-    });
-    await saveUsage(store, run, {
-      stepId: step.id,
-      model: agent.model.model,
-      requestClass: "execution",
-      ...result.usage,
+      onAttempt: (attempt) => persistAttempt(audits, run, step.id, agent.model.model, executionContext, attempt),
     });
     completedOutputs.set(step.id, result.value.output);
     await store.completeStep(step.id, result.value.output);
@@ -284,7 +281,7 @@ export async function executeClaimedRun(
     { type: "START_SYNTHESIS" },
     "synthesis_started",
   );
-  const synthesisContext = await buildContext(run, store, memory, {
+  const synthesisContext = await buildContext(run, memory, {
     agentId: coordinator.id,
     stepId: null,
     beforeGoal: [
@@ -298,14 +295,9 @@ export async function executeClaimedRun(
     schema: SynthesisResultSchema,
     messages: [
       { role: "system", content: coordinator.systemPrompt },
-      { role: "user", content: synthesisContext },
+      { role: "user", content: synthesisContext.content },
     ],
-  });
-  await saveUsage(store, run, {
-    stepId: null,
-    model: coordinator.model.model,
-    requestClass: "synthesis",
-    ...synthesis.usage,
+    onAttempt: (attempt) => persistAttempt(audits, run, null, coordinator.model.model, synthesisContext, attempt),
   });
   await store.saveFinalOutput(synthesis.value.output);
   await store.transition({ type: "COMPLETE" }, "run_completed");

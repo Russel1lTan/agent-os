@@ -1,8 +1,9 @@
-import type { RunStatus } from "@agent-os/domain";
+import { estimateMemoryTokens, selectMemories, type MemoryItem, type RunStatus } from "@agent-os/domain";
 
 import { isDemoMode } from "./auth";
 import { createClient } from "./supabase/server";
 import type { TimelineEvent, TimelineStep } from "@/features/runs/run-timeline";
+import { listDemoMemories, saveDemoRetrieval } from "./demo-memory-store";
 
 export type UsageRecord = { inputTokens: number; cachedInputTokens: number; outputTokens: number };
 export type RunDetail = {
@@ -10,8 +11,10 @@ export type RunDetail = {
   events: TimelineEvent[]; steps: TimelineStep[]; usage: UsageRecord[]; memoryScopes: Array<{ type: "global" } | { type: "agent" | "team"; id: string }>;
 };
 
+type DemoRunDetail = RunDetail & { ownerId: string };
+
 const DEMO_RUNS_KEY = "__agentOsDemoRuns";
-const demoRuns = ((globalThis as typeof globalThis & { [DEMO_RUNS_KEY]?: Map<string, RunDetail> })[DEMO_RUNS_KEY] ??= new Map<string, RunDetail>());
+const demoRuns = ((globalThis as typeof globalThis & { [DEMO_RUNS_KEY]?: Map<string, DemoRunDetail> })[DEMO_RUNS_KEY] ??= new Map<string, DemoRunDetail>());
 
 export function mapDetail(run: Record<string, unknown>, events: Record<string, unknown>[], steps: Record<string, unknown>[], usage: Record<string, unknown>[]): RunDetail {
   const task = run.tasks as { goal?: string } | { goal?: string }[] | null;
@@ -27,7 +30,7 @@ export function mapDetail(run: Record<string, unknown>, events: Record<string, u
 }
 
 export async function loadRunDetail(ownerId: string, runId: string): Promise<RunDetail | null> {
-  if (isDemoMode()) return structuredClone(demoRuns.get(runId) ?? null);
+  if (isDemoMode()) { const run = demoRuns.get(runId); return run?.ownerId === ownerId ? structuredClone(run) : null; }
   const client = await createClient();
   const [{ data: run, error }, { data: events, error: eventError }, { data: steps, error: stepError }, { data: usage, error: usageError }] = await Promise.all([
     client.from("runs").select("id, status, version, input_token_budget, memory_budget_percent, final_output, config_snapshot, tasks!inner(goal)").eq("owner_id", ownerId).eq("id", runId).maybeSingle(),
@@ -42,7 +45,7 @@ export async function loadRunDetail(ownerId: string, runId: string): Promise<Run
 export async function submitTaskRun(ownerId: string, input: { teamId: string; goal: string; inputTokenBudget: number; memoryBudgetPercent: number }) {
   if (isDemoMode()) {
     const id = crypto.randomUUID();
-    demoRuns.set(id, { id, goal: input.goal, status: "queued", version: 0, inputTokenBudget: input.inputTokenBudget, memoryBudgetPercent: input.memoryBudgetPercent, finalOutput: null, events: [{ sequence: 1, eventType: "task_queued", createdAt: new Date().toISOString(), payload: {} }], steps: [], usage: [], memoryScopes: [{ type: "global" }, { type: "agent", id: "11111111-1111-4111-8111-111111111111" }, { type: "agent", id: "22222222-2222-4222-8222-222222222222" }, { type: "team", id: "44444444-4444-4444-8444-444444444444" }] });
+    demoRuns.set(id, { id, ownerId, goal: input.goal, status: "queued", version: 0, inputTokenBudget: input.inputTokenBudget, memoryBudgetPercent: input.memoryBudgetPercent, finalOutput: null, events: [{ sequence: 1, eventType: "task_queued", createdAt: new Date().toISOString(), payload: {} }], steps: [], usage: [], memoryScopes: [{ type: "global" }, { type: "agent", id: "11111111-1111-4111-8111-111111111111" }, { type: "agent", id: "22222222-2222-4222-8222-222222222222" }, { type: "team", id: "44444444-4444-4444-8444-444444444444" }] });
     return id;
   }
   const client = await createClient();
@@ -70,4 +73,9 @@ export async function completeDemoRun(runId: string) {
   run.status = "completed"; run.version += 1; run.finalOutput = "Deterministic brief";
   run.steps = [{ id: `${runId}-step`, position: 0, objective: run.goal, status: "completed", output: "Deterministic brief", assigneeName: "Research lead", attemptCount: 1 }];
   run.events.push({ sequence: run.events.length + 1, eventType: "run_completed", createdAt: new Date().toISOString(), payload: {} });
+  const candidates: MemoryItem[] = listDemoMemories(run.ownerId).map((memory) => ({ ...memory, tokenEstimate: estimateMemoryTokens(memory.summary), lastAccessedAt: memory.createdAt, archivedAt: null, version: 1 }));
+  const terms = [...new Set(run.goal.toLocaleLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}-]*/gu)?.filter((term) => term.length > 2) ?? [])];
+  const selection = selectMemories(candidates, { ownerId: run.ownerId, allowedScopes: run.memoryScopes, queryTerms: terms, plannedInputTokens: run.inputTokenBudget, budgetPercent: Math.min(15, run.memoryBudgetPercent), now: new Date().toISOString() });
+  const block = selection.selected.length === 0 ? "" : `Selected memory:\n${selection.selected.map((memory) => `- ${memory.summary}`).join("\n")}`;
+  saveDemoRetrieval({ ownerId: run.ownerId, runId: run.id, stepId: null, queryTerms: terms, candidateCount: candidates.length, selectedMemoryIds: selection.selected.map((memory) => memory.id), rejectionReasons: selection.rejected, memoryTokens: block ? estimateMemoryTokens(block) : 0, taskTokens: estimateMemoryTokens(run.goal), durationMs: 0, createdAt: new Date().toISOString() });
 }

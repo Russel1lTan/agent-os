@@ -11,12 +11,19 @@ export type GenerateRequest<T> = {
   messages: ModelMessage[];
   schema: ZodType<T>;
   signal?: AbortSignal;
+  onAttempt?: (attempt: ModelAttempt) => Promise<void> | void;
 };
 
 export type ModelUsage = {
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
+};
+
+export type ModelAttempt = {
+  requestClass: "planning" | "execution" | "synthesis" | "repair";
+  outcome: "succeeded" | "schema_invalid" | "policy" | "provider_error";
+  usage: ModelUsage;
 };
 
 export type GenerateResult<T> = {
@@ -27,4 +34,3 @@ export type GenerateResult<T> = {
 export interface ModelRuntime {
   generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>>;
 }
-

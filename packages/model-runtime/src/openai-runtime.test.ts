@@ -142,6 +142,32 @@ describe("OpenAIRuntime", () => {
     expect(client.requests).toHaveLength(2);
   });
 
+  it("emits an audit attempt for both the initial provider request and its repair", async () => {
+    const attempts: unknown[] = [];
+    const runtime = new OpenAIRuntime(new ScriptedClient([
+      response("not json", { inputTokens: 30, cachedTokens: 10, outputTokens: 4 }),
+      response(JSON.stringify({ answer: "Repaired" }), { inputTokens: 20, cachedTokens: 5, outputTokens: 3 }),
+    ]));
+
+    await runtime.generate({ purpose: "execution", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } });
+
+    expect(attempts).toEqual([
+      { requestClass: "execution", outcome: "schema_invalid", usage: { inputTokens: 30, cachedInputTokens: 10, outputTokens: 4 } },
+      { requestClass: "repair", outcome: "succeeded", usage: { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3 } },
+    ]);
+  });
+
+  it("emits a zero-usage attempt when the provider request fails", async () => {
+    const attempts: unknown[] = [];
+    const runtime = new OpenAIRuntime(new ScriptedClient([providerError(500, "provider failure")]));
+
+    await runtime.generate({ purpose: "execution", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } }).catch(() => undefined);
+
+    expect(attempts).toEqual([
+      { requestClass: "execution", outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } },
+    ]);
+  });
+
   it("stops after one failed schema repair and reports invalid output", async () => {
     const client = new ScriptedClient([
       response(JSON.stringify({ wrong: true })),
@@ -212,6 +238,15 @@ describe("OpenAIRuntime", () => {
       new OpenAIRuntime(new ScriptedClient([filtered])),
     ).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ code: "policy", retryable: false });
+  });
+
+  it("emits the provider usage before surfacing a policy outcome", async () => {
+    const attempts: unknown[] = [];
+    const filtered: OpenAIResponse = { ...response("", { inputTokens: 4, cachedTokens: 1, outputTokens: 0 }), incomplete_details: { reason: "content_filter" } };
+
+    await new OpenAIRuntime(new ScriptedClient([filtered])).generate({ purpose: "synthesis", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } }).catch(() => undefined);
+
+    expect(attempts).toEqual([{ requestClass: "synthesis", outcome: "policy", usage: { inputTokens: 4, cachedInputTokens: 1, outputTokens: 0 } }]);
   });
 
   it("classifies a model refusal as policy without a repair call", async () => {

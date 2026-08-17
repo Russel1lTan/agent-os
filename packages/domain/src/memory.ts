@@ -43,6 +43,10 @@ export type RetrievalResult = {
 
 const DEFAULT_MEMORY_BUDGET_PERCENT = 15;
 
+export function estimateMemoryTokens(content: string): number {
+  return new TextEncoder().encode(content).length;
+}
+
 function normalizeText(value: string): string {
   return value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
 }
@@ -168,4 +172,3 @@ export function selectMemories(
     usedTokens,
   };
 }
-

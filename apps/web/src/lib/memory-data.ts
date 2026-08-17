@@ -1,9 +1,10 @@
-import { IdSchema, type MemoryScopeRef } from "@agent-os/domain";
+import { estimateMemoryTokens, IdSchema, type MemoryScopeRef } from "@agent-os/domain";
 import { z } from "zod";
 
 import { isDemoMode } from "./auth";
 import { loadRunDetail } from "./run-data";
 import { createClient } from "./supabase/server";
+import { listDemoMemories, listDemoRetrievals, saveDemoMemory } from "./demo-memory-store";
 
 export type SavedMemory = {
   id: string;
@@ -31,7 +32,9 @@ export type RetrievalAuditItem = {
 export type MemoryAudit = { memories: SavedMemory[]; retrievals: RetrievalAuditItem[] };
 export type SaveMemoryPayload = { summary: string; scope: MemoryScopeRef; tags: string[]; importance: number; sourceRunId: string };
 
-const demoMemories = ((globalThis as typeof globalThis & { __agentOsDemoMemories?: Map<string, SavedMemory> }).__agentOsDemoMemories ??= new Map<string, SavedMemory>());
+export function estimateSavedMemoryTokens(summary: string): number {
+  return estimateMemoryTokens(summary);
+}
 
 function mapScope(type: "global" | "agent" | "team", id: string | null): MemoryScopeRef {
   if (type === "global") return { type };
@@ -48,7 +51,7 @@ function mapMemory(row: Record<string, unknown>): SavedMemory {
 }
 
 export async function loadMemoryAudit(ownerId: string): Promise<MemoryAudit> {
-  if (isDemoMode()) return { memories: [...demoMemories.values()].filter((memory) => memory.id.startsWith(`${ownerId}:`)).map((memory) => structuredClone(memory)), retrievals: [] };
+  if (isDemoMode()) return { memories: listDemoMemories(ownerId), retrievals: listDemoRetrievals(ownerId) };
   const client = await createClient();
   const [{ data: memories, error: memoryError }, { data: retrievals, error: retrievalError }] = await Promise.all([
     client.from("memory_items").select("id, summary, tags, importance, scope_type, scope_id, source_run_id, created_at").eq("owner_id", ownerId).is("archived_at", null).order("created_at", { ascending: false }),
@@ -78,10 +81,10 @@ export async function saveMemory(ownerId: string, input: SaveMemoryPayload): Pro
   assertScopeAllowed(parsed.scope, source.memoryScopes);
 
   const saved: SavedMemory = { id: `${ownerId}:${crypto.randomUUID()}`, summary: parsed.summary, tags: parsed.tags, importance: parsed.importance, scope: parsed.scope, sourceRunId: parsed.sourceRunId, createdAt: new Date().toISOString() };
-  if (isDemoMode()) { demoMemories.set(saved.id, saved); return structuredClone(saved); }
+  if (isDemoMode()) { saveDemoMemory({ ...saved, ownerId }); return structuredClone(saved); }
 
   const client = await createClient();
-  const { data, error } = await client.from("memory_items").insert({ id: saved.id.slice(ownerId.length + 1), owner_id: ownerId, scope_type: parsed.scope.type, scope_id: parsed.scope.type === "global" ? null : parsed.scope.id, summary: parsed.summary, tags: parsed.tags, importance: parsed.importance, token_estimate: Math.max(1, Math.ceil(parsed.summary.split(/\s+/).length * 1.3)), source_run_id: parsed.sourceRunId }).select("id, summary, tags, importance, scope_type, scope_id, source_run_id, created_at").single();
+  const { data, error } = await client.from("memory_items").insert({ id: saved.id.slice(ownerId.length + 1), owner_id: ownerId, scope_type: parsed.scope.type, scope_id: parsed.scope.type === "global" ? null : parsed.scope.id, summary: parsed.summary, tags: parsed.tags, importance: parsed.importance, token_estimate: estimateSavedMemoryTokens(parsed.summary), source_run_id: parsed.sourceRunId }).select("id, summary, tags, importance, scope_type, scope_id, source_run_id, created_at").single();
   if (error || !data) throw new Error(error?.message ?? "Memory could not be saved");
   return mapMemory(data as Record<string, unknown>);
 }

@@ -68,7 +68,9 @@ class RecordingRuntime implements ModelRuntime {
 
   async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
     this.requests.push(request as GenerateRequest<unknown>);
-    return { value: request.schema.parse(this.responses.shift()) as T, usage: { inputTokens: 30, cachedInputTokens: 3, outputTokens: 12 } };
+    const usage = { inputTokens: 30, cachedInputTokens: 3, outputTokens: 12 };
+    await request.onAttempt?.({ requestClass: request.purpose, outcome: "succeeded", usage });
+    return { value: request.schema.parse(this.responses.shift()) as T, usage };
   }
 }
 
@@ -94,12 +96,34 @@ class InMemoryStore implements ExecuteRunStore {
   async saveUsageRecord(record: Record<string, unknown>) { this.usageRecords.push(record); }
 }
 
+class InMemoryAudits {
+  readonly retrievalLogs: Array<Record<string, unknown>> = [];
+  readonly usageRecords: Array<Record<string, unknown>> = [];
+  async saveRetrievalLog(log: Record<string, unknown>) { this.retrievalLogs.push(log); }
+  async saveUsageRecord(record: Record<string, unknown>) { this.usageRecords.push(record); }
+}
+
+class RepairingRuntime extends RecordingRuntime {
+  override async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+    const requestIndex = this.requests.length;
+    this.requests.push(request as GenerateRequest<unknown>);
+    if (requestIndex === 0) {
+      await request.onAttempt?.({ requestClass: "planning", outcome: "schema_invalid", usage: { inputTokens: 11, cachedInputTokens: 1, outputTokens: 2 } });
+      await request.onAttempt?.({ requestClass: "repair", outcome: "succeeded", usage: { inputTokens: 7, cachedInputTokens: 0, outputTokens: 3 } });
+    } else {
+      await request.onAttempt?.({ requestClass: request.purpose, outcome: "succeeded", usage: { inputTokens: 5, cachedInputTokens: 0, outputTokens: 2 } });
+    }
+    return { value: request.schema.parse(this.responses.shift()) as T, usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } };
+  }
+}
+
 const queueItem: QueueItem = { id: "70000000-0000-4000-8000-000000000001", ownerId: OWNER_ID, runId: RUN_ID, stepId: null, idempotencyKey: `run:${RUN_ID}:execute`, attemptCount: 1, leaseOwner: "worker-a", leaseExpiresAt: "2026-08-17T01:00:00.000Z", payload: {} };
 
 describe("memory execution context", () => {
   it("retrieves only allowed memory within the strict 15 percent budget and audits every model request", async () => {
     const runtime = new RecordingRuntime();
     const store = new InMemoryStore(executionRecord());
+    const audits = new InMemoryAudits();
     const memories = [
       memory("80000000-0000-4000-8000-000000000001", { type: "global" }, "Evidence source checklist", 75),
       memory("80000000-0000-4000-8000-000000000002", { type: "team", id: TEAM_ID }, "Evidence review rubric", 75),
@@ -108,24 +132,70 @@ describe("memory execution context", () => {
       memory("80000000-0000-4000-8000-000000000005", { type: "global" }, "Unrelated deployment notes", 10),
     ];
 
-    await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => memories, save: async (item) => item } }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => memories, save: async (item) => item }, audits }, queueItem);
 
-    expect(store.retrievalLogs).toHaveLength(3);
-    expect(store.usageRecords).toHaveLength(3);
-    expect(store.retrievalLogs.every((log) => Number(log.memoryTokens) <= 150)).toBe(true);
-    expect(store.retrievalLogs.every((log) => Number(log.taskTokens) > 0 && Array.isArray(log.queryTerms) && Array.isArray(log.selectedMemoryIds))).toBe(true);
-    expect(store.retrievalLogs[0]).toMatchObject({ candidateCount: 3, selectedMemoryIds: ["80000000-0000-4000-8000-000000000001", "80000000-0000-4000-8000-000000000002"], rejectionReasons: expect.arrayContaining([{ id: "80000000-0000-4000-8000-000000000004", reason: "scope_mismatch" }, { id: "80000000-0000-4000-8000-000000000005", reason: "irrelevant" }]) });
+    expect(audits.retrievalLogs).toHaveLength(3);
+    expect(audits.usageRecords).toHaveLength(3);
+    expect(audits.retrievalLogs.every((log) => Number(log.memoryTokens) <= 150)).toBe(true);
+    expect(audits.retrievalLogs.every((log) => Number(log.taskTokens) > 0 && Array.isArray(log.queryTerms) && Array.isArray(log.selectedMemoryIds))).toBe(true);
+    expect(audits.retrievalLogs[0]).toMatchObject({ candidateCount: 5, selectedMemoryIds: ["80000000-0000-4000-8000-000000000001", "80000000-0000-4000-8000-000000000002"], rejectionReasons: expect.arrayContaining([{ id: "80000000-0000-4000-8000-000000000004", reason: "scope_mismatch" }, { id: "80000000-0000-4000-8000-000000000005", reason: "irrelevant" }]) });
     expect(runtime.requests[2]!.messages[1]!.content).toMatch(/Team instructions:[\s\S]*Prior outputs:[\s\S]*Selected memory:[\s\S]*Goal:/);
   });
 
   it("does not inject irrelevant memory but still persists a zero-selection audit", async () => {
     const runtime = new RecordingRuntime();
     const store = new InMemoryStore(executionRecord());
+    const audits = new InMemoryAudits();
     const irrelevant = memory("80000000-0000-4000-8000-000000000006", { type: "global" }, "Quarterly payroll policy", 10);
 
-    await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => [irrelevant], save: async (item) => item } }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => [irrelevant], save: async (item) => item }, audits }, queueItem);
 
-    expect(store.retrievalLogs[0]).toMatchObject({ selectedMemoryIds: [], memoryTokens: 0, rejectionReasons: [{ id: irrelevant.id, reason: "irrelevant" }] });
+    expect(audits.retrievalLogs[0]).toMatchObject({ candidateCount: 1, selectedMemoryIds: [], memoryTokens: 0, rejectionReasons: [{ id: irrelevant.id, reason: "irrelevant" }] });
     expect(runtime.requests[0]!.messages[1]!.content).not.toContain("Selected memory:");
+  });
+
+  it("writes one retrieval and usage audit per provider attempt while reusing the selected context for repair", async () => {
+    const runtime = new RepairingRuntime();
+    const store = new InMemoryStore(executionRecord());
+    const audits = new InMemoryAudits();
+    const selected = memory("80000000-0000-4000-8000-000000000007", { type: "global" }, "Evidence review checklist", 10);
+    let candidateLoads = 0;
+
+    await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => { candidateLoads += 1; return [selected]; }, save: async (item) => item }, audits }, queueItem);
+
+    expect(audits.retrievalLogs).toHaveLength(4);
+    expect(audits.usageRecords).toHaveLength(4);
+    expect(audits.usageRecords.map((record) => record.requestClass)).toEqual(["planning", "repair", "execution", "synthesis"]);
+    expect(candidateLoads).toBe(3);
+    expect(audits.retrievalLogs[0]).toMatchObject({ candidateCount: 1, selectedMemoryIds: [selected.id] });
+    expect(audits.retrievalLogs[1]).toMatchObject({ candidateCount: 1, selectedMemoryIds: [selected.id] });
+  });
+
+  it("drops legacy under-estimated CJK memory when the serialized block exceeds the hard budget", async () => {
+    const runtime = new RecordingRuntime();
+    const store = new InMemoryStore(executionRecord());
+    const audits = new InMemoryAudits();
+    const enormous = memory("80000000-0000-4000-8000-000000000008", { type: "global" }, `Evidence ${"証拠".repeat(100)}`, 1);
+
+    await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => [enormous], save: async (item) => item }, audits }, queueItem);
+
+    expect(audits.retrievalLogs[0]).toMatchObject({ candidateCount: 1, selectedMemoryIds: [], rejectionReasons: [{ id: enormous.id, reason: "budget_exceeded" }] });
+    expect(runtime.requests[0]!.messages[1]!.content).not.toContain("Selected memory:");
+  });
+
+  it("persists the retrieval and zero-usage row when the provider attempt fails", async () => {
+    const store = new InMemoryStore(executionRecord());
+    const audits = new InMemoryAudits();
+    const runtime: ModelRuntime = {
+      async generate(request) {
+        await request.onAttempt?.({ requestClass: "planning", outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } });
+        throw new Error("provider unavailable");
+      },
+    };
+
+    await expect(executeClaimedRun({ runtime, store, memory: { listCandidates: async () => [], save: async (item) => item }, audits }, queueItem)).rejects.toThrow("provider unavailable");
+
+    expect(audits.retrievalLogs).toHaveLength(1);
+    expect(audits.usageRecords).toEqual([expect.objectContaining({ requestClass: "planning", inputTokens: 0, outputTokens: 0 })]);
   });
 });

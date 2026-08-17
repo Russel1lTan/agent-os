@@ -74,6 +74,35 @@ export interface MemoryRepository {
   save(item: MemoryItem): Promise<MemoryItem>;
 }
 
+export type RetrievalLog = {
+  ownerId: string;
+  runId: string;
+  stepId: string | null;
+  queryTerms: string[];
+  candidateCount: number;
+  selectedMemoryIds: string[];
+  rejectionReasons: Array<{ id: string; reason: string }>;
+  memoryTokens: number;
+  taskTokens: number;
+  durationMs: number;
+};
+
+export type UsageRecord = {
+  ownerId: string;
+  runId: string;
+  stepId: string | null;
+  model: string;
+  requestClass: "planning" | "execution" | "synthesis" | "repair";
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+};
+
+export interface RunAuditRepository {
+  saveRetrievalLog(log: RetrievalLog): Promise<void>;
+  saveUsageRecord(record: UsageRecord): Promise<void>;
+}
+
 export interface QueueRepository {
   claim(workerId: string, leaseSeconds: number): Promise<QueueItem | null>;
   complete(queueItemId: string, workerId: string): Promise<void>;
