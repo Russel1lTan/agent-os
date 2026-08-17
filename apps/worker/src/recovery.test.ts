@@ -113,6 +113,14 @@ describe("safe diagnostics", () => {
     ).toBe("OPENAI_API_KEY=[REDACTED] Authorization: Bearer [REDACTED]");
   });
 
+  it("redacts Supabase secret keys and legacy service-role JWTs without masking ordinary text", () => {
+    expect(redactSecrets("Invalid API key sb_secret_0123456789abcdefghijklmnopqrstuvwxyz"))
+      .toBe("Invalid API key [REDACTED]");
+    expect(redactSecrets("service key eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature"))
+      .toBe("service key [REDACTED]");
+    expect(redactSecrets("publishable status remains readable")).toBe("publishable status remains readable");
+  });
+
   it("returns a safe user summary and structured code for terminal errors", () => {
     const error = new RuntimeError("authentication");
     error.message =

@@ -32,3 +32,9 @@
 ## Self-review and concerns
 
 No RLS, grants, SECURITY DEFINER functions, schema, or memory budgeting behavior was weakened or changed. Secrets are redacted before terminal failure delivery. The Dashboard is backed by existing demo/Supabase data rather than placeholders. The remaining concern is the unavailable local Playwright browser, so the new browser workflow could not be executed locally; CI installs Chromium before running it.
+
+## Review fix round 1
+
+Root-cause review confirmed that durable run mutations have no lease identity: the database queue fence applies only at later queue operations. Restart code also copies its recovery output map, so rerun output cannot unblock a dependent. The audit RPC identifies attempts by reusable request key/index. These require a cohesive private lease-fenced mutation RPC plus production store implementation.
+
+RED: added tests for `sb_secret_...`, a legacy service-role JWT, and ordinary text. `npm test -- --run apps/worker/src/recovery.test.ts` failed because the bare secret was returned. GREEN: added narrow key/JWT patterns; the same command passes 7/7. Remaining Critical/Important findings are not fixed in this partial round.
