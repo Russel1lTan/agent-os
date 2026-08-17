@@ -28,7 +28,10 @@ export function redactSecrets(input: string): string {
   return input
     .replace(/\b(sk-[A-Za-z0-9_-]{8,})\b/g, "[REDACTED]")
     .replace(/\b(sb_secret_[A-Za-z0-9_-]{8,})\b/g, "[REDACTED]")
-    .replace(/\beyJ[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*c2VydmljZV9yb2xl[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\b/g, "[REDACTED]")
+    .replace(
+      /\beyJ[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*c2VydmljZV9yb2xl[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\b/g,
+      "[REDACTED]",
+    )
     .replace(
       /\b((?:OPENAI|SUPABASE)_[A-Z0-9_]*KEY\s*[=:]\s*)[^\s,;]+/gi,
       "$1[REDACTED]",

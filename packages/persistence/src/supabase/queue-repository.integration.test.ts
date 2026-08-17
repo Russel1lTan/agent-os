@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { SupabaseQueueRepository } from "./queue-repository.js";
+import {
+  QueueLeaseLostError,
+  SupabaseQueueRepository,
+} from "./queue-repository.js";
 import {
   createPostgresExecutor,
   type CloseableSqlExecutor,
@@ -48,14 +51,28 @@ describe.skipIf(DATABASE_URL === undefined)(
       await executor.close();
     });
 
-    it("claims and completes a real durable queue item", async () => {
+    it("reclaims an expired lease and rejects the old token even for the same worker", async () => {
       const repository = new SupabaseQueueRepository(executor);
 
-      const claimed = await repository.claim("integration-worker", 60);
-      expect(claimed?.id).toBe(QUEUE_ID);
-      expect(claimed?.attemptCount).toBe(1);
+      const firstClaim = await repository.claim("integration-worker", 60);
+      expect(firstClaim?.id).toBe(QUEUE_ID);
+      expect(firstClaim?.attemptCount).toBe(1);
 
-      await repository.complete(QUEUE_ID, "integration-worker");
+      await executor.query(
+        "update public.queue_items set lease_expires_at = now() - interval '1 minute' where id = $1",
+        [QUEUE_ID],
+      );
+      const secondClaim = await repository.claim("integration-worker", 60);
+      expect(secondClaim?.id).toBe(QUEUE_ID);
+      expect(secondClaim?.attemptCount).toBe(2);
+      expect(secondClaim?.leaseToken).not.toBe(firstClaim?.leaseToken);
+      expect(secondClaim?.executionId).not.toBe(firstClaim?.executionId);
+
+      await expect(
+        repository.complete(QUEUE_ID, firstClaim!.leaseToken),
+      ).rejects.toBeInstanceOf(QueueLeaseLostError);
+
+      await repository.complete(QUEUE_ID, secondClaim!.leaseToken);
 
       const rows = await executor.query<{ status: string }>(
         "select status from public.queue_items where id = $1",

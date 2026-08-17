@@ -9,6 +9,8 @@ type QueueRow = {
   idempotency_key: string;
   attempt_count: number;
   lease_owner: string | null;
+  lease_token: string | null;
+  execution_id: string | null;
   lease_expires_at: string | Date | null;
   payload: Record<string, unknown>;
 };
@@ -23,7 +25,12 @@ export class QueueLeaseLostError extends Error {
 }
 
 function mapClaimedRow(row: QueueRow): QueueItem {
-  if (row.lease_owner === null || row.lease_expires_at === null) {
+  if (
+    row.lease_owner === null ||
+    row.lease_token === null ||
+    row.execution_id === null ||
+    row.lease_expires_at === null
+  ) {
     throw new Error(`Claimed queue item ${row.id} is missing lease metadata`);
   }
 
@@ -35,6 +42,8 @@ function mapClaimedRow(row: QueueRow): QueueItem {
     idempotencyKey: row.idempotency_key,
     attemptCount: row.attempt_count,
     leaseOwner: row.lease_owner,
+    leaseToken: row.lease_token,
+    executionId: row.execution_id,
     leaseExpiresAt:
       row.lease_expires_at instanceof Date
         ? row.lease_expires_at.toISOString()
@@ -46,9 +55,9 @@ function mapClaimedRow(row: QueueRow): QueueItem {
 function translateLeaseError(error: unknown): never {
   const databaseError = error as DatabaseError;
   if (
-    databaseError instanceof Error
-    && databaseError.code === "55000"
-    && databaseError.message.includes("queue lease lost")
+    databaseError instanceof Error &&
+    databaseError.code === "55000" &&
+    databaseError.message.includes("queue lease lost")
   ) {
     throw new QueueLeaseLostError({ cause: databaseError });
   }
@@ -58,7 +67,10 @@ function translateLeaseError(error: unknown): never {
 export class SupabaseQueueRepository implements QueueRepository {
   constructor(private readonly executor: SqlExecutor) {}
 
-  async claim(workerId: string, leaseSeconds: number): Promise<QueueItem | null> {
+  async claim(
+    workerId: string,
+    leaseSeconds: number,
+  ): Promise<QueueItem | null> {
     const rows = await this.executor.query<QueueRow>(
       "select * from private.claim_queue_item($1, $2)",
       [workerId, leaseSeconds],
@@ -67,12 +79,12 @@ export class SupabaseQueueRepository implements QueueRepository {
     return row === undefined ? null : mapClaimedRow(row);
   }
 
-  async complete(queueItemId: string, workerId: string): Promise<void> {
+  async complete(queueItemId: string, leaseToken: string): Promise<void> {
     try {
-      await this.executor.query(
-        "select private.complete_queue_item($1, $2)",
-        [queueItemId, workerId],
-      );
+      await this.executor.query("select private.complete_queue_item($1, $2)", [
+        queueItemId,
+        leaseToken,
+      ]);
     } catch (error) {
       translateLeaseError(error);
     }
@@ -80,25 +92,25 @@ export class SupabaseQueueRepository implements QueueRepository {
 
   async reschedule(
     queueItemId: string,
-    workerId: string,
+    leaseToken: string,
     availableAt: string,
   ): Promise<void> {
     try {
       await this.executor.query(
         "select private.reschedule_queue_item($1, $2, $3::timestamptz)",
-        [queueItemId, workerId, availableAt],
+        [queueItemId, leaseToken, availableAt],
       );
     } catch (error) {
       translateLeaseError(error);
     }
   }
 
-  async dead(queueItemId: string, workerId: string): Promise<void> {
+  async dead(queueItemId: string, leaseToken: string): Promise<void> {
     try {
-      await this.executor.query(
-        "select private.dead_queue_item($1, $2)",
-        [queueItemId, workerId],
-      );
+      await this.executor.query("select private.dead_queue_item($1, $2)", [
+        queueItemId,
+        leaseToken,
+      ]);
     } catch (error) {
       translateLeaseError(error);
     }

@@ -38,7 +38,7 @@ export type PersistedRecoveryStep = Readonly<{
 }>;
 
 export type RecoveredExecutionState = Readonly<{
-  completedOutputs: ReadonlyMap<string, string>;
+  completedOutputs: Map<string, string>;
   remainingStepIds: readonly string[];
   canRun(stepId: string): boolean;
 }>;
@@ -117,14 +117,14 @@ export async function runRecoveryIteration(
     ) {
       await queue.reschedule(
         item.id,
-        workerId,
+        item.leaseToken,
         new Date(now().getTime() + retryDelayMs).toISOString(),
       );
       return { status: "rescheduled", queueItemId: item.id };
     }
 
     await onExhausted(item, safeWorkerError(error));
-    await queue.dead(item.id, workerId);
+    await queue.dead(item.id, item.leaseToken);
     return { status: "dead", queueItemId: item.id };
   }
 }

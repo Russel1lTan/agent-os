@@ -97,7 +97,10 @@ class InMemoryRunStore implements ExecuteRunStore {
   readonly controlRequests: Array<"pause" | "cancel"> = [];
   plan: unknown = null;
   finalOutput: string | null = null;
-  recoveryState: { plan: unknown; steps: Array<{ id: string; status: string; output: string | null }> } | null = null;
+  recoveryState: {
+    plan: unknown;
+    steps: Array<{ id: string; status: string; output: string | null }>;
+  } | null = null;
 
   constructor(readonly run: RunExecutionRecord) {}
 
@@ -110,19 +113,29 @@ class InMemoryRunStore implements ExecuteRunStore {
   }
 
   async loadRecoveryState() {
+    if (this.recoveryState === null) {
+      throw new Error("No durable recovery state");
+    }
     return this.recoveryState;
   }
 
   async transition(
+    _fence: { queueItemId: string; leaseToken: string },
+    _runId: string,
+    state: RunState,
     action: RunAction,
     eventType: string,
   ): Promise<RunState> {
-    this.run.state = transitionRun(this.run.state, action);
+    this.run.state = transitionRun(state, action);
     this.events.push(eventType);
     return this.run.state;
   }
 
-  async savePlan(plan: unknown): Promise<void> {
+  async savePlan(
+    _fence: { queueItemId: string; leaseToken: string },
+    _runId: string,
+    plan: unknown,
+  ): Promise<void> {
     this.plan = plan;
     this.events.push("plan_created");
   }
@@ -131,25 +144,48 @@ class InMemoryRunStore implements ExecuteRunStore {
     this.events.push("step_started");
   }
 
-  async completeStep(stepId: string, output: string): Promise<void> {
+  async completeStep(
+    _fence: { queueItemId: string; leaseToken: string },
+    _runId: string,
+    stepId: string,
+    output: string,
+  ): Promise<void> {
     this.outputs.set(stepId, output);
     this.events.push("step_completed");
   }
 
-  async saveFinalOutput(output: string): Promise<void> {
+  async saveFinalOutput(
+    _fence: { queueItemId: string; leaseToken: string },
+    _runId: string,
+    output: string,
+  ): Promise<void> {
     this.finalOutput = output;
   }
 
-  async getRequestedControl(): Promise<"pause" | "cancel" | null> {
-    return this.controlRequests.shift() ?? null;
+  async getRequestedControl(): Promise<{
+    action: "pause" | "cancel";
+    state: RunState;
+  } | null> {
+    const action = this.controlRequests.shift();
+    if (action === undefined) return null;
+    this.run.state = transitionRun(
+      this.run.state,
+      action === "pause"
+        ? { type: "REQUEST_PAUSE" }
+        : { type: "REQUEST_CANCEL" },
+    );
+    this.events.push(
+      action === "pause" ? "pause_requested" : "cancel_requested",
+    );
+    return { action, state: this.run.state };
   }
 
-  async pauseQueueItem(queueItemId: string): Promise<void> {
-    this.pausedQueueItems.add(queueItemId);
+  async pauseQueueItem(fence: { queueItemId: string }): Promise<void> {
+    this.pausedQueueItems.add(fence.queueItemId);
   }
 
   async completeQueueItem(
-    _queueItemId: string,
+    _fence: { queueItemId: string; leaseToken: string },
     idempotencyKey: string,
   ): Promise<void> {
     this.completedKeys.add(idempotencyKey);
@@ -161,8 +197,12 @@ class InMemoryRunStore implements ExecuteRunStore {
 }
 
 const emptyMemory = {
-  async listCandidates() { return []; },
-  async save<T>(item: T) { return item; },
+  async listCandidates() {
+    return [];
+  },
+  async save<T>(item: T) {
+    return item;
+  },
 };
 
 const emptyAudits = {
@@ -170,6 +210,161 @@ const emptyAudits = {
 };
 
 describe("executeClaimedRun", () => {
+  it("updates the durable completed-output map when a partial dependency is rerun", async () => {
+    const runtime = new FakeRuntime([
+      { output: "Fresh research" },
+      { output: "Reviewed research" },
+      { output: "Final answer" },
+    ]);
+    const record = executionRecord();
+    record.state = { status: "running", version: 4 };
+    const store = new InMemoryRunStore(record);
+    store.recoveryState = {
+      plan: {
+        steps: [
+          {
+            id: "outline",
+            agentId: COORDINATOR_ID,
+            objective: "Outline",
+            completionCriteria: "Return an outline",
+            dependsOn: [],
+          },
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research",
+            completionCriteria: "Return evidence",
+            dependsOn: ["outline"],
+          },
+          {
+            id: "review",
+            agentId: COORDINATOR_ID,
+            objective: "Review",
+            completionCriteria: "Review the evidence",
+            dependsOn: ["research"],
+          },
+        ],
+      },
+      steps: [
+        { id: "outline", status: "completed", output: "Durable outline" },
+        { id: "research", status: "running", output: "Partial research" },
+        { id: "review", status: "pending", output: null },
+      ],
+    };
+
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      {
+        id: "70000000-0000-4000-8000-000000000005",
+        ownerId: OWNER_ID,
+        runId: RUN_ID,
+        stepId: null,
+        idempotencyKey: `run:${RUN_ID}:dependency-recovery`,
+        attemptCount: 2,
+        leaseOwner: "worker-b",
+        leaseToken: "90000000-0000-4000-8000-000000000005",
+        executionId: "a0000000-0000-4000-8000-000000000005",
+        leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        payload: {},
+      },
+    );
+
+    expect(store.outputs).toEqual(
+      new Map([
+        ["research", "Fresh research"],
+        ["review", "Reviewed research"],
+      ]),
+    );
+    expect(store.finalOutput).toBe("Final answer");
+  });
+
+  it.each([
+    {
+      phase: "planning" as const,
+      version: 1,
+      responses: [
+        {
+          steps: [
+            {
+              id: "research",
+              agentId: RESEARCHER_ID,
+              objective: "Research",
+              completionCriteria: "Return evidence",
+              dependsOn: [],
+            },
+          ],
+        },
+        { output: "Evidence" },
+        { output: "Final" },
+      ],
+      expectedRequests: 3,
+    },
+    {
+      phase: "ready" as const,
+      version: 2,
+      responses: [{ output: "Evidence" }, { output: "Final" }],
+      expectedRequests: 2,
+    },
+    {
+      phase: "synthesizing" as const,
+      version: 5,
+      responses: [{ output: "Final" }],
+      expectedRequests: 1,
+    },
+  ])(
+    "recovers a persisted $phase run",
+    async ({ phase, version, responses, expectedRequests }) => {
+      const runtime = new FakeRuntime(responses);
+      const record = executionRecord();
+      record.state = { status: phase, version };
+      const store = new InMemoryRunStore(record);
+      store.recoveryState = {
+        plan: {
+          steps: [
+            {
+              id: "research",
+              agentId: RESEARCHER_ID,
+              objective: "Research",
+              completionCriteria: "Return evidence",
+              dependsOn: [],
+            },
+          ],
+        },
+        steps:
+          phase === "synthesizing"
+            ? [
+                {
+                  id: "research",
+                  status: "completed",
+                  output: "Durable evidence",
+                },
+              ]
+            : [{ id: "research", status: "pending", output: null }],
+      };
+
+      await executeClaimedRun(
+        { runtime, store, memory: emptyMemory, audits: emptyAudits },
+        {
+          id: `70000000-0000-4000-8000-00000000000${version}`,
+          ownerId: OWNER_ID,
+          runId: RUN_ID,
+          stepId: null,
+          idempotencyKey: `run:${RUN_ID}:${phase}`,
+          attemptCount: 2,
+          leaseOwner: "worker-recovery",
+          leaseToken: `90000000-0000-4000-8000-00000000000${version}`,
+          executionId: `a0000000-0000-4000-8000-00000000000${version}`,
+          leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+          payload: {},
+        },
+      );
+
+      expect(runtime.requestCount).toBe(expectedRequests);
+      expect(store.run.state.status).toBe("completed");
+      expect(store.finalOutput).toBe("Final");
+    },
+  );
+
   it("reuses durable completed steps after an expired lease restarts a running run", async () => {
     const runtime = new FakeRuntime([
       { output: "Review result" },
@@ -182,8 +377,20 @@ describe("executeClaimedRun", () => {
     store.recoveryState = {
       plan: {
         steps: [
-          { id: "research", agentId: RESEARCHER_ID, objective: "Research the evidence", completionCriteria: "Return relevant evidence", dependsOn: [] },
-          { id: "review", agentId: COORDINATOR_ID, objective: "Review the research", completionCriteria: "Identify weaknesses", dependsOn: ["research"] },
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research the evidence",
+            completionCriteria: "Return relevant evidence",
+            dependsOn: [],
+          },
+          {
+            id: "review",
+            agentId: COORDINATOR_ID,
+            objective: "Review the research",
+            completionCriteria: "Identify weaknesses",
+            dependsOn: ["research"],
+          },
         ],
       },
       steps: [
@@ -192,16 +399,37 @@ describe("executeClaimedRun", () => {
       ],
     };
     const queueItem: QueueItem = {
-      id: "70000000-0000-4000-8000-000000000004", ownerId: OWNER_ID, runId: RUN_ID,
-      stepId: null, idempotencyKey: `run:${RUN_ID}:recovery`, attemptCount: 2, leaseOwner: "worker-b",
-      leaseExpiresAt: "2026-08-17T01:01:00.000Z", payload: {},
+      id: "70000000-0000-4000-8000-000000000004",
+      ownerId: OWNER_ID,
+      runId: RUN_ID,
+      stepId: null,
+      idempotencyKey: `run:${RUN_ID}:recovery`,
+      attemptCount: 2,
+      leaseOwner: "worker-b",
+      leaseToken: "90000000-0000-4000-8000-000000000004",
+      executionId: "a0000000-0000-4000-8000-000000000004",
+      leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+      payload: {},
     };
 
-    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      queueItem,
+    );
 
     expect(runtime.requestCount).toBe(2);
-    expect(store.outputs).toEqual(new Map([["research", "Research result"], ["review", "Review result"]]));
-    expect(store.events).toEqual(["step_started", "step_completed", "synthesis_started", "run_completed"]);
+    expect(store.outputs).toEqual(
+      new Map([
+        ["research", "Research result"],
+        ["review", "Review result"],
+      ]),
+    );
+    expect(store.events).toEqual([
+      "step_started",
+      "step_completed",
+      "synthesis_started",
+      "run_completed",
+    ]);
     expect(store.run.state).toEqual({ status: "completed", version: 6 });
   });
 
@@ -238,12 +466,20 @@ describe("executeClaimedRun", () => {
       idempotencyKey: `run:${RUN_ID}:execute`,
       attemptCount: 1,
       leaseOwner: "worker-a",
+      leaseToken: "90000000-0000-4000-8000-000000000001",
+      executionId: "a0000000-0000-4000-8000-000000000001",
       leaseExpiresAt: "2026-08-17T01:00:00.000Z",
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
-    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      queueItem,
+    );
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      queueItem,
+    );
 
     expect(store.run.state).toEqual({ status: "completed", version: 5 });
     expect(store.events).toEqual([
@@ -292,11 +528,16 @@ describe("executeClaimedRun", () => {
       idempotencyKey: `run:${RUN_ID}:pause`,
       attemptCount: 1,
       leaseOwner: "worker-a",
+      leaseToken: "90000000-0000-4000-8000-000000000002",
+      executionId: "a0000000-0000-4000-8000-000000000002",
       leaseExpiresAt: "2026-08-17T01:00:00.000Z",
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      queueItem,
+    );
 
     expect(store.run.state).toEqual({ status: "paused", version: 4 });
     expect(store.pausedQueueItems).toEqual(new Set([queueItem.id]));
@@ -328,11 +569,16 @@ describe("executeClaimedRun", () => {
       idempotencyKey: `run:${RUN_ID}:cancel`,
       attemptCount: 1,
       leaseOwner: "worker-a",
+      leaseToken: "90000000-0000-4000-8000-000000000003",
+      executionId: "a0000000-0000-4000-8000-000000000003",
       leaseExpiresAt: "2026-08-17T01:00:00.000Z",
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store, memory: emptyMemory, audits: emptyAudits }, queueItem);
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      queueItem,
+    );
 
     expect(store.run.state).toEqual({ status: "cancelled", version: 4 });
     expect(store.completedKeys).toEqual(new Set([queueItem.idempotencyKey]));

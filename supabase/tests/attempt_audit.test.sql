@@ -24,13 +24,16 @@ values ('40000000-0000-4000-8000-000000000090', '10000000-0000-4000-8000-0000000
 insert into public.runs (id, owner_id, task_id, config_snapshot, input_token_budget, memory_budget_percent)
 values ('60000000-0000-4000-8000-000000000090', '10000000-0000-4000-8000-000000000090', '40000000-0000-4000-8000-000000000090', '{}', 1000, 15);
 
-select private.save_attempt_audit(
-  '10000000-0000-4000-8000-000000000090', '60000000-0000-4000-8000-000000000090',
+insert into public.queue_items (id, owner_id, run_id, status, lease_owner, lease_token, execution_id, lease_expires_at, idempotency_key)
+values ('70000000-0000-4000-8000-000000000090', '10000000-0000-4000-8000-000000000090', '60000000-0000-4000-8000-000000000090', 'leased', 'audit-worker', '90000000-0000-4000-8000-000000000090', 'a0000000-0000-4000-8000-000000000090', now() + interval '5 minutes', 'run:60000000-0000-4000-8000-000000000090:audit');
+
+select private.save_execution_attempt_audit(
+  '70000000-0000-4000-8000-000000000090', '90000000-0000-4000-8000-000000000090',
   'planning', 0, null, 'succeeded', array['audit'], 0, array[]::uuid[], '[]'::jsonb,
   0, 20, 1, 'gpt-5', 'planning', 20, 0, 4
 );
-select private.save_attempt_audit(
-  '10000000-0000-4000-8000-000000000090', '60000000-0000-4000-8000-000000000090',
+select private.save_execution_attempt_audit(
+  '70000000-0000-4000-8000-000000000090', '90000000-0000-4000-8000-000000000090',
   'planning', 0, null, 'succeeded', array['audit'], 0, array[]::uuid[], '[]'::jsonb,
   0, 20, 1, 'gpt-5', 'planning', 20, 0, 4
 );
@@ -41,17 +44,17 @@ select is((select outcome from public.retrieval_logs where run_id = '60000000-00
 select is((select attempt_index from public.usage_records where run_id = '60000000-0000-4000-8000-000000000090' and request_key = 'planning'), 0, 'usage attempt index is persisted');
 
 select throws_ok(
-  $$ select private.save_attempt_audit('10000000-0000-4000-8000-000000000090', '60000000-0000-4000-8000-000000000090', 'atomic-failure', 0, null, 'succeeded', array['audit'], 0, array[]::uuid[], '[]'::jsonb, 0, 20, 1, 'gpt-5', 'invalid', 20, 0, 4) $$,
+  $$ select private.save_execution_attempt_audit('70000000-0000-4000-8000-000000000090', '90000000-0000-4000-8000-000000000090', 'atomic-failure', 0, null, 'succeeded', array['audit'], 0, array[]::uuid[], '[]'::jsonb, 0, 20, 1, 'gpt-5', 'invalid', 20, 0, 4) $$,
   '23514',
   NULL,
   'invalid usage record rolls back the paired retrieval insert'
 );
 select is((select count(*)::integer from public.retrieval_logs where run_id = '60000000-0000-4000-8000-000000000090' and request_key = 'atomic-failure'), 0, 'failed atomic attempt leaves no retrieval row');
 
-select ok(has_function_privilege('service_role', 'private.save_attempt_audit(uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'service_role can execute the private audit function');
-select ok(not has_function_privilege('anon', 'private.save_attempt_audit(uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'anon cannot execute the private audit function');
-select ok(not has_function_privilege('authenticated', 'private.save_attempt_audit(uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'authenticated cannot execute the private audit function');
-select ok(not has_function_privilege('public', 'private.save_attempt_audit(uuid, uuid, text, integer, uuid, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'PUBLIC cannot execute the private audit function');
+select ok(has_function_privilege('service_role', 'private.save_execution_attempt_audit(uuid, uuid, text, integer, text, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'service_role can execute the private audit function');
+select ok(not has_function_privilege('anon', 'private.save_execution_attempt_audit(uuid, uuid, text, integer, text, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'anon cannot execute the private audit function');
+select ok(not has_function_privilege('authenticated', 'private.save_execution_attempt_audit(uuid, uuid, text, integer, text, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'authenticated cannot execute the private audit function');
+select ok(not has_function_privilege('public', 'private.save_execution_attempt_audit(uuid, uuid, text, integer, text, text, text[], integer, uuid[], jsonb, integer, integer, integer, text, text, integer, integer, integer)', 'EXECUTE'), 'PUBLIC cannot execute the private audit function');
 
 select * from finish();
 rollback;

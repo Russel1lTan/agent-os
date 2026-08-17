@@ -17,13 +17,10 @@ export type PersistedRun = {
   memoryBudgetPercent: number;
 };
 
-export type NewRunEvent = {
-  ownerId: string;
-  runId: string;
-  stepId: string | null;
-  eventType: string;
-  payload: Record<string, unknown>;
-};
+export type ExecutionFence = Readonly<{
+  queueItemId: string;
+  leaseToken: string;
+}>;
 
 export type QueueItem = {
   id: string;
@@ -33,6 +30,8 @@ export type QueueItem = {
   idempotencyKey: string;
   attemptCount: number;
   leaseOwner: string;
+  leaseToken: string;
+  executionId: string;
   leaseExpiresAt: string;
   payload: Record<string, unknown>;
 };
@@ -41,32 +40,37 @@ export interface AgentRepository {
   findById(ownerId: string, agentId: string): Promise<Agent | null>;
   listActive(ownerId: string): Promise<Agent[]>;
   save(agent: Agent, expectedVersion: number | null): Promise<Agent>;
-  archive(ownerId: string, agentId: string, expectedVersion: number): Promise<void>;
+  archive(
+    ownerId: string,
+    agentId: string,
+    expectedVersion: number,
+  ): Promise<void>;
 }
 
 export interface SkillRepository {
   findById(ownerId: string, skillId: string): Promise<Skill | null>;
   listActive(ownerId: string): Promise<Skill[]>;
   save(skill: Skill, expectedVersion: number | null): Promise<Skill>;
-  archive(ownerId: string, skillId: string, expectedVersion: number): Promise<void>;
+  archive(
+    ownerId: string,
+    skillId: string,
+    expectedVersion: number,
+  ): Promise<void>;
 }
 
 export interface TeamRepository {
   findById(ownerId: string, teamId: string): Promise<Team | null>;
   listActive(ownerId: string): Promise<Team[]>;
   save(team: Team, expectedVersion: number | null): Promise<Team>;
-  archive(ownerId: string, teamId: string, expectedVersion: number): Promise<void>;
+  archive(
+    ownerId: string,
+    teamId: string,
+    expectedVersion: number,
+  ): Promise<void>;
 }
 
 export interface RunRepository {
   findById(runId: string): Promise<PersistedRun | null>;
-  transition(
-    runId: string,
-    expectedVersion: number,
-    nextStatus: RunState["status"],
-    event: NewRunEvent,
-  ): Promise<PersistedRun>;
-  appendEvent(event: NewRunEvent): Promise<void>;
 }
 
 export interface MemoryRepository {
@@ -105,16 +109,19 @@ export type UsageRecord = {
 };
 
 export interface RunAuditRepository {
-  saveAttemptAudit(audit: { retrieval: RetrievalLog; usage: UsageRecord }): Promise<void>;
+  saveAttemptAudit(
+    fence: ExecutionFence,
+    audit: { retrieval: RetrievalLog; usage: UsageRecord },
+  ): Promise<void>;
 }
 
 export interface QueueRepository {
   claim(workerId: string, leaseSeconds: number): Promise<QueueItem | null>;
-  complete(queueItemId: string, workerId: string): Promise<void>;
+  complete(queueItemId: string, leaseToken: string): Promise<void>;
   reschedule(
     queueItemId: string,
-    workerId: string,
+    leaseToken: string,
     availableAt: string,
   ): Promise<void>;
-  dead(queueItemId: string, workerId: string): Promise<void>;
+  dead(queueItemId: string, leaseToken: string): Promise<void>;
 }

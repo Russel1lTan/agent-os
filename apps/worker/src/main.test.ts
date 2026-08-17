@@ -11,6 +11,7 @@ import {
 import { FakeRuntime, RuntimeError } from "@agent-os/model-runtime";
 
 import { createProductionExecuteRunDependencies, runWorkerIteration } from "./main.js";
+import { SupabaseExecutionStore } from "./supabase-execution-store.js";
 
 const QUEUE_ITEM: QueueItem = {
   id: "70000000-0000-4000-8000-000000000001",
@@ -20,6 +21,8 @@ const QUEUE_ITEM: QueueItem = {
   idempotencyKey: "run:60000000-0000-4000-8000-000000000001:execute",
   attemptCount: 1,
   leaseOwner: "worker-a",
+  leaseToken: "90000000-0000-4000-8000-000000000001",
+  executionId: "a0000000-0000-4000-8000-000000000001",
   leaseExpiresAt: "2026-08-17T01:01:00.000Z",
   payload: {},
 };
@@ -53,14 +56,14 @@ class InMemoryQueue implements QueueRepository {
 }
 
 describe("runWorkerIteration", () => {
-  it("composes the production memory and atomic audit repositories for the executor", () => {
+  it("composes the fenced production store, memory, and atomic audit repositories", () => {
     const executor: SqlExecutor = { async query() { return []; } };
     const dependencies = createProductionExecuteRunDependencies({
       runtime: new FakeRuntime([]),
-      store: {} as never,
       executor,
     });
 
+    expect(dependencies.store).toBeInstanceOf(SupabaseExecutionStore);
     expect(dependencies.memory).toBeInstanceOf(SupabaseMemoryRepository);
     expect(dependencies.audits).toBeInstanceOf(SupabaseRunAuditRepository);
   });

@@ -18,6 +18,8 @@ const QUEUE_ITEM: QueueItem = {
   idempotencyKey: "run:60000000-0000-4000-8000-000000000001:recovery",
   attemptCount: 2,
   leaseOwner: "worker-recovery",
+  leaseToken: "90000000-0000-4000-8000-000000000010",
+  executionId: "a0000000-0000-4000-8000-000000000010",
   leaseExpiresAt: "2026-08-17T01:01:00.000Z",
   payload: {},
 };
@@ -46,7 +48,7 @@ describe("recovery", () => {
     const result = await runRecoveryIteration({
       queue,
       workerId: "worker-recovery",
-      execute: async (item) => queue.complete(item.id, item.leaseOwner),
+      execute: async (item) => queue.complete(item.id, item.leaseToken),
       onExhausted: async () => undefined,
     });
 
@@ -114,11 +116,19 @@ describe("safe diagnostics", () => {
   });
 
   it("redacts Supabase secret keys and legacy service-role JWTs without masking ordinary text", () => {
-    expect(redactSecrets("Invalid API key sb_secret_0123456789abcdefghijklmnopqrstuvwxyz"))
-      .toBe("Invalid API key [REDACTED]");
-    expect(redactSecrets("service key eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature"))
-      .toBe("service key [REDACTED]");
-    expect(redactSecrets("publishable status remains readable")).toBe("publishable status remains readable");
+    expect(
+      redactSecrets(
+        "Invalid API key sb_secret_0123456789abcdefghijklmnopqrstuvwxyz",
+      ),
+    ).toBe("Invalid API key [REDACTED]");
+    expect(
+      redactSecrets(
+        "service key eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature",
+      ),
+    ).toBe("service key [REDACTED]");
+    expect(redactSecrets("publishable status remains readable")).toBe(
+      "publishable status remains readable",
+    );
   });
 
   it("returns a safe user summary and structured code for terminal errors", () => {

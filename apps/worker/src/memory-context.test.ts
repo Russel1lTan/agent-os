@@ -84,11 +84,12 @@ class InMemoryStore implements ExecuteRunStore {
   constructor(readonly run: RunExecutionRecord) {}
   async findRun(runId: string) { return runId === this.run.id ? this.run : null; }
   async isIdempotencyComplete() { return false; }
-  async transition(action: RunAction, _eventType: string): Promise<RunState> { this.run.state = { status: action.type === "COMPLETE" ? "completed" : this.run.state.status, version: this.run.state.version + 1 }; return this.run.state; }
-  async savePlan(plan: unknown) { this.plan = plan; }
+  async loadRecoveryState(): Promise<{ plan: unknown; steps: Array<{ id: string; status: string; output: string | null }> }> { throw new Error("No recovery state"); }
+  async transition(_fence: unknown, _runId: string, _state: RunState, action: RunAction, _eventType: string): Promise<RunState> { this.run.state = { status: action.type === "START_PLANNING" ? "planning" : action.type === "PLAN_READY" ? "ready" : action.type === "START_RUNNING" ? "running" : action.type === "START_SYNTHESIS" ? "synthesizing" : action.type === "COMPLETE" ? "completed" : this.run.state.status, version: this.run.state.version + 1 }; return this.run.state; }
+  async savePlan(_fence: unknown, _runId: string, plan: unknown) { this.plan = plan; }
   async startStep() {}
-  async completeStep(stepId: string, output: string) { this.outputs.set(stepId, output); }
-  async saveFinalOutput(output: string) { this.finalOutput = output; }
+  async completeStep(_fence: unknown, _runId: string, stepId: string, output: string) { this.outputs.set(stepId, output); }
+  async saveFinalOutput(_fence: unknown, _runId: string, output: string) { this.finalOutput = output; }
   async getRequestedControl() { return null; }
   async pauseQueueItem() {}
   async completeQueueItem() {}
@@ -99,7 +100,7 @@ class InMemoryStore implements ExecuteRunStore {
 class InMemoryAudits {
   readonly retrievalLogs: Array<Record<string, unknown>> = [];
   readonly usageRecords: Array<Record<string, unknown>> = [];
-  async saveAttemptAudit(audit: { retrieval: Record<string, unknown>; usage: Record<string, unknown> }) { this.retrievalLogs.push(audit.retrieval); this.usageRecords.push(audit.usage); }
+  async saveAttemptAudit(_fence: unknown, audit: { retrieval: Record<string, unknown>; usage: Record<string, unknown> }) { this.retrievalLogs.push(audit.retrieval); this.usageRecords.push(audit.usage); }
 }
 
 class RepairingRuntime extends RecordingRuntime {
@@ -116,7 +117,7 @@ class RepairingRuntime extends RecordingRuntime {
   }
 }
 
-const queueItem: QueueItem = { id: "70000000-0000-4000-8000-000000000001", ownerId: OWNER_ID, runId: RUN_ID, stepId: null, idempotencyKey: `run:${RUN_ID}:execute`, attemptCount: 1, leaseOwner: "worker-a", leaseExpiresAt: "2026-08-17T01:00:00.000Z", payload: {} };
+const queueItem: QueueItem = { id: "70000000-0000-4000-8000-000000000001", ownerId: OWNER_ID, runId: RUN_ID, stepId: null, idempotencyKey: `run:${RUN_ID}:execute`, attemptCount: 1, leaseOwner: "worker-a", leaseToken: "90000000-0000-4000-8000-000000000001", executionId: "a0000000-0000-4000-8000-000000000001", leaseExpiresAt: "2026-08-17T01:00:00.000Z", payload: {} };
 
 describe("memory execution context", () => {
   it("retrieves only allowed memory within the strict 15 percent budget and audits every model request", async () => {

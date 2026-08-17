@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 
-select plan(16);
+select plan(14);
 
 insert into auth.users (id, email)
 values ('10000000-0000-4000-8000-000000000010', 'queue-owner@example.com');
@@ -108,11 +108,12 @@ values (
   'run:60000000-0000-4000-8000-000000000010:planning'
 );
 
+create temp table claim_a as
+select id, lease_token
+from private.claim_queue_item('worker-a', 60);
+
 select is(
-  (
-    select id
-    from private.claim_queue_item('worker-a', 60)
-  ),
+  (select id from claim_a),
   '70000000-0000-4000-8000-000000000010'::uuid,
   'the first worker claims the available item'
 );
@@ -135,11 +136,12 @@ select results_eq(
 update public.queue_items
 set lease_expires_at = now() - interval '1 minute';
 
+create temp table claim_b as
+select id, lease_token
+from private.claim_queue_item('worker-b', 60);
+
 select is(
-  (
-    select id
-    from private.claim_queue_item('worker-b', 60)
-  ),
+  (select id from claim_b),
   '70000000-0000-4000-8000-000000000010'::uuid,
   'an expired lease can be reclaimed'
 );
@@ -147,7 +149,7 @@ select is(
 select throws_ok(
   $$select private.complete_queue_item(
     '70000000-0000-4000-8000-000000000010',
-    'worker-a'
+    (select lease_token from claim_a)
   )$$,
   '55000',
   'queue lease lost',
@@ -157,7 +159,7 @@ select throws_ok(
 select lives_ok(
   $$select private.reschedule_queue_item(
     '70000000-0000-4000-8000-000000000010',
-    'worker-b',
+    (select lease_token from claim_b),
     now() + interval '5 minutes'
   )$$,
   'the current lease owner can reschedule the item'
@@ -176,11 +178,12 @@ select results_eq(
 update public.queue_items
 set available_at = now();
 
+create temp table claim_c as
+select id, lease_token
+from private.claim_queue_item('worker-c', 60);
+
 select is(
-  (
-    select id
-    from private.claim_queue_item('worker-c', 60)
-  ),
+  (select id from claim_c),
   '70000000-0000-4000-8000-000000000010'::uuid,
   'a rescheduled item becomes claimable at its available time'
 );
@@ -191,7 +194,7 @@ set lease_expires_at = now() - interval '1 minute';
 select throws_ok(
   $$select private.complete_queue_item(
     '70000000-0000-4000-8000-000000000010',
-    'worker-c'
+    (select lease_token from claim_c)
   )$$,
   '55000',
   'queue lease lost',
@@ -204,7 +207,7 @@ set lease_expires_at = now() + interval '1 minute';
 select lives_ok(
   $$select private.complete_queue_item(
     '70000000-0000-4000-8000-000000000010',
-    'worker-c'
+    (select lease_token from claim_c)
   )$$,
   'the current unexpired lease owner can complete the item'
 );
@@ -232,11 +235,12 @@ values (
   'run:60000000-0000-4000-8000-000000000010:exhausted'
 );
 
+create temp table claim_d as
+select id, lease_token
+from private.claim_queue_item('worker-d', 60);
+
 select is(
-  (
-    select id
-    from private.claim_queue_item('worker-d', 60)
-  ),
+  (select id from claim_d),
   '70000000-0000-4000-8000-000000000011'::uuid,
   'an exhausted item is leased before dead-lettering'
 );
@@ -244,7 +248,7 @@ select is(
 select lives_ok(
   $$select private.dead_queue_item(
     '70000000-0000-4000-8000-000000000011',
-    'worker-d'
+    (select lease_token from claim_d)
   )$$,
   'the current lease owner can dead-letter the item'
 );
@@ -257,32 +261,6 @@ select results_eq(
   $$,
   $$values ('dead'::text, null::text, true)$$,
   'dead-lettering clears lease ownership'
-);
-
-select throws_ok(
-  $$
-    select private.transition_run(
-      '60000000-0000-4000-8000-000000000010',
-      99,
-      'planning',
-      '{"type":"planning_started"}'
-    )
-  $$,
-  '40001',
-  'run version mismatch',
-  'a stale run version cannot transition'
-);
-
-select lives_ok(
-  $$
-    select private.transition_run(
-      '60000000-0000-4000-8000-000000000010',
-      0,
-      'planning',
-      '{"type":"planning_started"}'
-    )
-  $$,
-  'the expected run version transitions atomically'
 );
 
 select * from finish();

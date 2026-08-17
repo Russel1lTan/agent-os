@@ -12,6 +12,7 @@ import {
 } from "@agent-os/domain";
 import type { ModelAttempt, ModelRuntime } from "@agent-os/model-runtime";
 import type {
+  ExecutionFence,
   MemoryRepository,
   QueueItem,
   RetrievalLog,
@@ -37,18 +38,44 @@ export type UsageAudit = UsageRecord;
 export interface ExecuteRunStore {
   findRun(runId: string): Promise<RunExecutionRecord | null>;
   isIdempotencyComplete(key: string): Promise<boolean>;
-  loadRecoveryState?(): Promise<{
+  loadRecoveryState(fence: ExecutionFence): Promise<{
     plan: unknown;
     steps: Array<{ id: string; status: string; output: string | null }>;
+  }>;
+  transition(
+    fence: ExecutionFence,
+    runId: string,
+    state: RunState,
+    action: RunAction,
+    eventType: string,
+  ): Promise<RunState>;
+  savePlan(fence: ExecutionFence, runId: string, plan: unknown): Promise<void>;
+  startStep(
+    fence: ExecutionFence,
+    runId: string,
+    stepId: string,
+    agentId: string,
+  ): Promise<void>;
+  completeStep(
+    fence: ExecutionFence,
+    runId: string,
+    stepId: string,
+    output: string,
+  ): Promise<void>;
+  saveFinalOutput(
+    fence: ExecutionFence,
+    runId: string,
+    output: string,
+  ): Promise<void>;
+  getRequestedControl(runId: string): Promise<{
+    action: "pause" | "cancel";
+    state: RunState;
   } | null>;
-  transition(action: RunAction, eventType: string): Promise<RunState>;
-  savePlan(plan: unknown): Promise<void>;
-  startStep(stepId: string, agentId: string): Promise<void>;
-  completeStep(stepId: string, output: string): Promise<void>;
-  saveFinalOutput(output: string): Promise<void>;
-  getRequestedControl(): Promise<"pause" | "cancel" | null>;
-  pauseQueueItem(queueItemId: string): Promise<void>;
-  completeQueueItem(queueItemId: string, idempotencyKey: string): Promise<void>;
+  pauseQueueItem(fence: ExecutionFence): Promise<void>;
+  completeQueueItem(
+    fence: ExecutionFence,
+    idempotencyKey: string,
+  ): Promise<void>;
 }
 
 export type ExecuteRunDependencies = {
@@ -180,6 +207,7 @@ async function buildContext(
 
 async function persistAttempt(
   audits: RunAuditRepository,
+  fence: ExecutionFence,
   run: RunExecutionRecord,
   stepId: string | null,
   requestKey: string,
@@ -187,7 +215,7 @@ async function persistAttempt(
   context: MemoryContext,
   attempt: ModelAttempt,
 ): Promise<void> {
-  await audits.saveAttemptAudit({
+  await audits.saveAttemptAudit(fence, {
     retrieval: {
       ownerId: run.ownerId,
       runId: run.id,
@@ -219,23 +247,36 @@ async function persistAttempt(
 
 async function stopIfRequested(
   store: ExecuteRunStore,
+  run: RunExecutionRecord,
+  fence: ExecutionFence,
   queueItem: QueueItem,
 ): Promise<boolean> {
-  const control = await store.getRequestedControl();
+  const control = await store.getRequestedControl(run.id);
   if (control === null) {
     return false;
   }
+  run.state = control.state;
 
-  if (control === "pause") {
-    await store.transition({ type: "REQUEST_PAUSE" }, "pause_requested");
-    await store.transition({ type: "PAUSE" }, "run_paused");
-    await store.pauseQueueItem(queueItem.id);
+  if (control.action === "pause") {
+    run.state = await store.transition(
+      fence,
+      run.id,
+      run.state,
+      { type: "PAUSE" },
+      "run_paused",
+    );
+    await store.pauseQueueItem(fence);
     return true;
   }
 
-  await store.transition({ type: "REQUEST_CANCEL" }, "cancel_requested");
-  await store.transition({ type: "CANCEL" }, "run_cancelled");
-  await store.completeQueueItem(queueItem.id, queueItem.idempotencyKey);
+  run.state = await store.transition(
+    fence,
+    run.id,
+    run.state,
+    { type: "CANCEL" },
+    "run_cancelled",
+  );
+  await store.completeQueueItem(fence, queueItem.idempotencyKey);
   return true;
 }
 
@@ -244,6 +285,10 @@ export async function executeClaimedRun(
   queueItem: QueueItem,
 ): Promise<void> {
   const { runtime, store, memory, audits } = dependencies;
+  const fence: ExecutionFence = {
+    queueItemId: queueItem.id,
+    leaseToken: queueItem.leaseToken,
+  };
 
   if (await store.isIdempotencyComplete(queueItem.idempotencyKey)) {
     return;
@@ -261,17 +306,47 @@ export async function executeClaimedRun(
 
   let plan: ReturnType<typeof validateCoordinatorPlan>;
   let recovered: ReturnType<typeof recoverExecutionState> | null = null;
-  if (run.state.status === "running") {
-    const state = await store.loadRecoveryState?.();
-    if (!state) {
-      throw new Error(
-        `Running run ${run.id} is missing its durable recovery state`,
-      );
-    }
+  if (
+    run.state.status === "ready" ||
+    run.state.status === "running" ||
+    run.state.status === "synthesizing"
+  ) {
+    const state = await store.loadRecoveryState(fence);
     plan = validateCoordinatorPlan(state.plan, run.snapshot);
     recovered = recoverExecutionState(plan.steps, state.steps);
+    if (
+      run.state.status === "synthesizing" &&
+      recovered.remainingStepIds.length > 0
+    ) {
+      throw new Error(
+        `Synthesizing run ${run.id} is missing completed durable output`,
+      );
+    }
+    if (run.state.status === "ready") {
+      if (await stopIfRequested(store, run, fence, queueItem)) {
+        return;
+      }
+      run.state = await store.transition(
+        fence,
+        run.id,
+        run.state,
+        { type: "START_RUNNING" },
+        "run_started",
+      );
+    }
   } else {
-    await store.transition({ type: "START_PLANNING" }, "planning_started");
+    if (run.state.status !== "queued" && run.state.status !== "planning") {
+      throw new Error(`Run ${run.id} cannot recover from ${run.state.status}`);
+    }
+    if (run.state.status === "queued") {
+      run.state = await store.transition(
+        fence,
+        run.id,
+        run.state,
+        { type: "START_PLANNING" },
+        "planning_started",
+      );
+    }
     const planningContext = await buildContext(run, memory, {
       agentId: coordinator.id,
       stepId: null,
@@ -291,6 +366,7 @@ export async function executeClaimedRun(
       onAttempt: (attempt) =>
         persistAttempt(
           audits,
+          fence,
           run,
           null,
           "planning",
@@ -300,64 +376,88 @@ export async function executeClaimedRun(
         ),
     });
     plan = validateCoordinatorPlan(planResult.value, run.snapshot);
-    await store.savePlan(plan);
-    await store.transition({ type: "PLAN_READY" }, "plan_ready");
-    if (await stopIfRequested(store, queueItem)) {
+    await store.savePlan(fence, run.id, plan);
+    run.state = await store.transition(
+      fence,
+      run.id,
+      run.state,
+      { type: "PLAN_READY" },
+      "plan_ready",
+    );
+    if (await stopIfRequested(store, run, fence, queueItem)) {
       return;
     }
-    await store.transition({ type: "START_RUNNING" }, "run_started");
+    run.state = await store.transition(
+      fence,
+      run.id,
+      run.state,
+      { type: "START_RUNNING" },
+      "run_started",
+    );
   }
 
-  const completedOutputs = new Map<string, string>(recovered?.completedOutputs);
-  for (const step of plan.steps) {
-    if (completedOutputs.has(step.id)) continue;
-    if (recovered && !recovered.canRun(step.id)) {
-      throw new Error(
-        `Step ${step.id} cannot resume until all completed dependencies have durable output`,
-      );
-    }
-    const agent = agentFor(run.snapshot, step.agentId);
-    const dependenciesText = step.dependsOn
-      .map((dependency) => `${dependency}: ${completedOutputs.get(dependency)}`)
-      .join("\n");
+  const completedOutputs =
+    recovered?.completedOutputs ?? new Map<string, string>();
+  if (run.state.status === "running") {
+    for (const step of plan.steps) {
+      if (completedOutputs.has(step.id)) continue;
+      if (recovered && !recovered.canRun(step.id)) {
+        throw new Error(
+          `Step ${step.id} cannot resume until all completed dependencies have durable output`,
+        );
+      }
+      const agent = agentFor(run.snapshot, step.agentId);
+      const dependenciesText = step.dependsOn
+        .map(
+          (dependency) => `${dependency}: ${completedOutputs.get(dependency)}`,
+        )
+        .join("\n");
 
-    await store.startStep(step.id, step.agentId);
-    const executionContext = await buildContext(run, memory, {
-      agentId: agent.id,
-      stepId: step.id,
-      beforeGoal: [
-        `Objective: ${step.objective}`,
-        `Completion criteria: ${step.completionCriteria}`,
-        dependenciesText ? `Prior outputs:\n${dependenciesText}` : "",
-      ],
-    });
-    const result = await runtime.generate({
-      purpose: "execution",
-      model: agent.model.model,
-      schema: AgentStepResultSchema,
-      messages: [
-        { role: "system", content: agent.systemPrompt },
-        { role: "user", content: executionContext.content },
-      ],
-      onAttempt: (attempt) =>
-        persistAttempt(
-          audits,
-          run,
-          step.id,
-          `step:${step.id}:execution`,
-          agent.model.model,
-          executionContext,
-          attempt,
-        ),
-    });
-    completedOutputs.set(step.id, result.value.output);
-    await store.completeStep(step.id, result.value.output);
-    if (await stopIfRequested(store, queueItem)) {
-      return;
+      await store.startStep(fence, run.id, step.id, step.agentId);
+      const executionContext = await buildContext(run, memory, {
+        agentId: agent.id,
+        stepId: step.id,
+        beforeGoal: [
+          `Objective: ${step.objective}`,
+          `Completion criteria: ${step.completionCriteria}`,
+          dependenciesText ? `Prior outputs:\n${dependenciesText}` : "",
+        ],
+      });
+      const result = await runtime.generate({
+        purpose: "execution",
+        model: agent.model.model,
+        schema: AgentStepResultSchema,
+        messages: [
+          { role: "system", content: agent.systemPrompt },
+          { role: "user", content: executionContext.content },
+        ],
+        onAttempt: (attempt) =>
+          persistAttempt(
+            audits,
+            fence,
+            run,
+            step.id,
+            `step:${step.id}:execution`,
+            agent.model.model,
+            executionContext,
+            attempt,
+          ),
+      });
+      completedOutputs.set(step.id, result.value.output);
+      await store.completeStep(fence, run.id, step.id, result.value.output);
+      if (await stopIfRequested(store, run, fence, queueItem)) {
+        return;
+      }
     }
+    run.state = await store.transition(
+      fence,
+      run.id,
+      run.state,
+      { type: "START_SYNTHESIS" },
+      "synthesis_started",
+    );
   }
 
-  await store.transition({ type: "START_SYNTHESIS" }, "synthesis_started");
   const synthesisContext = await buildContext(run, memory, {
     agentId: coordinator.id,
     stepId: null,
@@ -377,6 +477,7 @@ export async function executeClaimedRun(
     onAttempt: (attempt) =>
       persistAttempt(
         audits,
+        fence,
         run,
         null,
         "synthesis",
@@ -385,7 +486,13 @@ export async function executeClaimedRun(
         attempt,
       ),
   });
-  await store.saveFinalOutput(synthesis.value.output);
-  await store.transition({ type: "COMPLETE" }, "run_completed");
-  await store.completeQueueItem(queueItem.id, queueItem.idempotencyKey);
+  await store.saveFinalOutput(fence, run.id, synthesis.value.output);
+  run.state = await store.transition(
+    fence,
+    run.id,
+    run.state,
+    { type: "COMPLETE" },
+    "run_completed",
+  );
+  await store.completeQueueItem(fence, queueItem.idempotencyKey);
 }

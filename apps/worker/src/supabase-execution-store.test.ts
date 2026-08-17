@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+
+import type { ExecutionFence, SqlExecutor } from "@agent-os/persistence";
+
+import { SupabaseExecutionStore } from "./supabase-execution-store.js";
+
+const RUN_ID = "60000000-0000-4000-8000-000000000001";
+const FENCE: ExecutionFence = {
+  queueItemId: "70000000-0000-4000-8000-000000000001",
+  leaseToken: "90000000-0000-4000-8000-000000000001",
+};
+
+class ScriptedExecutor implements SqlExecutor {
+  readonly statements: Array<{ text: string; parameters: readonly unknown[] }> =
+    [];
+
+  constructor(
+    private readonly responses: Array<readonly Record<string, unknown>[]>,
+  ) {}
+
+  async query<T extends Record<string, unknown>>(
+    text: string,
+    parameters: readonly unknown[] = [],
+  ): Promise<readonly T[]> {
+    this.statements.push({ text, parameters });
+    return (this.responses.shift() ?? []) as readonly T[];
+  }
+}
+
+describe("SupabaseExecutionStore", () => {
+  it("loads the durable plan and completed step output through the fenced recovery RPC", async () => {
+    const executor = new ScriptedExecutor([
+      [
+        {
+          recovery: {
+            plan: { steps: [{ id: "research", dependsOn: [] }] },
+            steps: [
+              { id: "research", status: "completed", output: "Evidence" },
+            ],
+          },
+        },
+      ],
+    ]);
+    const store = new SupabaseExecutionStore(executor);
+
+    await expect(store.loadRecoveryState(FENCE)).resolves.toEqual({
+      plan: { steps: [{ id: "research", dependsOn: [] }] },
+      steps: [{ id: "research", status: "completed", output: "Evidence" }],
+    });
+    expect(executor.statements[0]).toMatchObject({
+      text: expect.stringContaining("private.load_execution_recovery"),
+      parameters: [FENCE.queueItemId, FENCE.leaseToken],
+    });
+  });
+
+  it("requires the queue item and lease token for every durable execution mutation", async () => {
+    const transitioned = {
+      id: RUN_ID,
+      owner_id: "10000000-0000-4000-8000-000000000001",
+      task_id: "50000000-0000-4000-8000-000000000001",
+      status: "planning",
+      version: 1,
+      config_snapshot: { schemaVersion: 1 },
+      input_token_budget: 2_000,
+      memory_budget_percent: 15,
+    };
+    const executor = new ScriptedExecutor([
+      [transitioned],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+    ]);
+    const store = new SupabaseExecutionStore(executor);
+
+    await store.transition(
+      FENCE,
+      RUN_ID,
+      { status: "queued", version: 0 },
+      { type: "START_PLANNING" },
+      "planning_started",
+    );
+    await store.savePlan(FENCE, RUN_ID, { steps: [] });
+    await store.startStep(
+      FENCE,
+      RUN_ID,
+      "research",
+      "20000000-0000-4000-8000-000000000001",
+    );
+    await store.completeStep(FENCE, RUN_ID, "research", "Evidence");
+    await store.saveFinalOutput(FENCE, RUN_ID, "Final answer");
+    await store.pauseQueueItem(FENCE);
+    await store.completeQueueItem(FENCE, "run:key");
+
+    expect(
+      executor.statements.map(({ parameters }) => parameters.slice(0, 2)),
+    ).toEqual(
+      Array.from({ length: 7 }, () => [FENCE.queueItemId, FENCE.leaseToken]),
+    );
+    expect(executor.statements.map(({ text }) => text)).toEqual([
+      expect.stringContaining("private.transition_execution_run"),
+      expect.stringContaining("private.save_execution_plan"),
+      expect.stringContaining("private.start_execution_step"),
+      expect.stringContaining("private.complete_execution_step"),
+      expect.stringContaining("private.save_execution_final_output"),
+      expect.stringContaining("private.pause_queue_item"),
+      expect.stringContaining("private.complete_queue_item"),
+    ]);
+  });
+});

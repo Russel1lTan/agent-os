@@ -14,6 +14,8 @@ const CLAIMED_ROW = {
   idempotency_key: "run:60000000-0000-4000-8000-000000000001:execute",
   attempt_count: 2,
   lease_owner: "worker-a",
+  lease_token: "90000000-0000-4000-8000-000000000001",
+  execution_id: "a0000000-0000-4000-8000-000000000001",
   lease_expires_at: "2026-08-17T01:01:00.000Z",
   payload: { source: "run" },
 };
@@ -25,7 +27,9 @@ class ScriptedExecutor implements SqlExecutor {
   }> = [];
 
   constructor(
-    private readonly responses: Array<readonly Record<string, unknown>[] | Error>,
+    private readonly responses: Array<
+      readonly Record<string, unknown>[] | Error
+    >,
   ) {}
 
   async query<T extends Record<string, unknown>>(
@@ -56,6 +60,8 @@ describe("SupabaseQueueRepository", () => {
       idempotencyKey: CLAIMED_ROW.idempotency_key,
       attemptCount: 2,
       leaseOwner: "worker-a",
+      leaseToken: CLAIMED_ROW.lease_token,
+      executionId: CLAIMED_ROW.execution_id,
       leaseExpiresAt: "2026-08-17T01:01:00.000Z",
       payload: { source: "run" },
     });
@@ -63,9 +69,7 @@ describe("SupabaseQueueRepository", () => {
   });
 
   it("returns null when no queue item is available", async () => {
-    const repository = new SupabaseQueueRepository(
-      new ScriptedExecutor([[]]),
-    );
+    const repository = new SupabaseQueueRepository(new ScriptedExecutor([[]]));
 
     await expect(repository.claim("worker-a", 60)).resolves.toBeNull();
   });
@@ -79,7 +83,7 @@ describe("SupabaseQueueRepository", () => {
     );
 
     await expect(
-      repository.complete(CLAIMED_ROW.id, "stale-worker"),
+      repository.complete(CLAIMED_ROW.id, CLAIMED_ROW.lease_token),
     ).rejects.toBeInstanceOf(QueueLeaseLostError);
   });
 
@@ -89,26 +93,26 @@ describe("SupabaseQueueRepository", () => {
 
     await repository.reschedule(
       CLAIMED_ROW.id,
-      "worker-a",
+      CLAIMED_ROW.lease_token,
       "2026-08-17T01:05:00.000Z",
     );
 
     expect(executor.statements[0]?.parameters).toEqual([
       CLAIMED_ROW.id,
-      "worker-a",
+      CLAIMED_ROW.lease_token,
       "2026-08-17T01:05:00.000Z",
     ]);
   });
 
-  it("passes lease ownership when dead-lettering an exhausted item", async () => {
+  it("passes the opaque lease token when dead-lettering an exhausted item", async () => {
     const executor = new ScriptedExecutor([[]]);
     const repository = new SupabaseQueueRepository(executor);
 
-    await repository.dead(CLAIMED_ROW.id, "worker-a");
+    await repository.dead(CLAIMED_ROW.id, CLAIMED_ROW.lease_token);
 
     expect(executor.statements[0]?.parameters).toEqual([
       CLAIMED_ROW.id,
-      "worker-a",
+      CLAIMED_ROW.lease_token,
     ]);
   });
 });
