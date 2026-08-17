@@ -44,6 +44,10 @@ function eventMessage(event: TimelineEvent) {
     : EVENT_LABELS[event.eventType] ?? event.eventType.replaceAll("_", " ");
 }
 
+export function formatEventTime(createdAt: string) {
+  return `${new Date(createdAt).toISOString().slice(11, 16)} UTC`;
+}
+
 export function RunTimeline({ events, steps }: { events: TimelineEvent[]; steps: TimelineStep[] }) {
   return (
     <section aria-label="Run timeline" className="run-timeline">
@@ -52,7 +56,7 @@ export function RunTimeline({ events, steps }: { events: TimelineEvent[]; steps:
         {events.toSorted((left, right) => left.sequence - right.sequence).map((event) => (
           <li data-testid="run-event" key={event.sequence}>
             <span aria-hidden="true" className="timeline-marker" />
-            <div><strong>{eventMessage(event)}</strong><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></div>
+            <div><strong>{eventMessage(event)}</strong><time dateTime={event.createdAt}>{formatEventTime(event.createdAt)}</time></div>
           </li>
         ))}
       </ol>

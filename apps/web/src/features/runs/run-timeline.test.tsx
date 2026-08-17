@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 const refresh = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 
-import { RunTimeline, type TimelineEvent, type TimelineStep } from "./run-timeline";
+import { formatEventTime, RunTimeline, type TimelineEvent, type TimelineStep } from "./run-timeline";
 import { RunControls } from "./run-controls";
 
 const steps: TimelineStep[] = [
@@ -18,6 +18,10 @@ const events: TimelineEvent[] = [
 ];
 
 describe("RunTimeline", () => {
+  it("formats event timestamps deterministically for server hydration", () => {
+    expect(formatEventTime("2026-08-17T03:45:20.903Z")).toBe("03:45 UTC");
+  });
+
   it("renders durable events in sequence and keeps retry distinct from failure", () => {
     render(<RunTimeline events={events} steps={steps} />);
 
