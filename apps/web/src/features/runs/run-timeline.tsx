@@ -11,6 +11,8 @@ export type TimelineStep = {
   objective: string;
   status: "pending" | "leased" | "running" | "retry_wait" | "completed" | "failed" | "skipped" | "cancelled";
   output: string | null;
+  assigneeName: string | null;
+  attemptCount: number;
 };
 
 const EVENT_LABELS: Record<string, string> = {
@@ -58,6 +60,7 @@ export function RunTimeline({ events, steps }: { events: TimelineEvent[]; steps:
         {steps.toSorted((left, right) => left.position - right.position).map((step) => (
           <article className="run-step" key={step.id}>
             <div><span className={`step-status step-status-${step.status}`}>{STEP_LABELS[step.status]}</span><strong>{step.objective}</strong></div>
+            <p className="step-meta">{step.assigneeName ?? "Unassigned"} · {step.attemptCount} attempt{step.attemptCount === 1 ? "" : "s"}</p>
             {step.output ? <p>{step.output}</p> : null}
           </article>
         ))}

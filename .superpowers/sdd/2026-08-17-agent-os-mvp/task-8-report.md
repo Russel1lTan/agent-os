@@ -67,3 +67,11 @@ Compiled successfully; TypeScript passed; routes include /tasks/new, /runs/[runI
 - Confirmed `run_events` is added to `supabase_realtime` idempotently and client fallback activates on loss/no public credentials.
 - The requested E2E command is runnable and deterministic, but it is a jsdom workflow test rather than a genuine Playwright browser/server-action/reload test. A local Supabase/Docker runtime and browser harness are needed to close that compliance gap.
 - pgTAP/lint remain unexecuted due unavailable Docker/DB; re-run them after Docker Desktop starts.
+
+## Review fix follow-up
+
+- Removed the accidental leading `+` from the CLI-created migration; `supabase db reset` applied it successfully.
+- Added timeline assignee/attempt rendering, stale-control refresh coverage, serialized/deduplicated event cursor updates, and `router.refresh()` reconciliation after incoming events so server run state/controls/steps/output update.
+- Team selection now displays and initializes the selected team's configured memory allowance, retaining the 15% default before selection and warning only above 15%.
+- `npx supabase test db`: PASS (5 files, 73 tests). `npx supabase db lint --level warning`: no schema errors.
+- Web tests (14), deterministic E2E (1), typecheck, lint, and build passed after the fixes. The E2E remains jsdom rather than browser Playwright; a real browser/server-action harness is still outstanding.

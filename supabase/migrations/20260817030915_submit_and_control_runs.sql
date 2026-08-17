@@ -1,4 +1,4 @@
-+-- SECURITY DEFINER is deliberately used here: SECURITY INVOKER would require
+-- SECURITY DEFINER is deliberately used here: SECURITY INVOKER would require
 -- granting authenticated callers direct writes to durable run tables. Both RPCs
 -- derive ownership from auth.uid(), expose only invariant-preserving mutations,
 -- and run with an empty search path.

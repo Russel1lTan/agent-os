@@ -21,7 +21,7 @@ export function createDeterministicWorkflow() {
         snapshot: { frozenAt: "2026-08-17T00:00:00.000Z" },
         queueItem: { idempotencyKey: `run:${id}:initial`, status: "queued" },
         events: [{ sequence: 1, eventType: "task_queued", createdAt: "2026-08-17T00:00:00.000Z", payload: { message: `Queued: ${goal}` } }],
-        steps: [{ id: `${id}-step-1`, position: 0, objective: goal, status: "pending", output: null }],
+        steps: [{ id: `${id}-step-1`, position: 0, objective: goal, status: "pending", output: null, assigneeName: "Deterministic agent", attemptCount: 0 }],
       });
       return { id };
     },
