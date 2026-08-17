@@ -10,7 +10,10 @@ test("requires an explicit reviewed save before completed demo output becomes du
   expect((await request.post(`/api/demo/runs/${runId}/complete`)).status()).toBe(204);
   await page.reload();
 
-  await page.getByRole("link", { name: "Memory" }).click();
+  await Promise.all([
+    page.waitForURL(/\/memory$/),
+    page.getByRole("link", { name: "Memory" }).click(),
+  ]);
   await expect(page.getByText("No saved memory yet.")).toBeVisible();
   await page.goto(`/runs/${runId}`);
   await page.getByRole("textbox", { name: "Summary" }).fill("Reviewed evidence brief guidance");
@@ -19,7 +22,10 @@ test("requires an explicit reviewed save before completed demo output becomes du
   await page.getByRole("button", { name: "Save memory" }).click();
   await expect(page.getByText("Memory saved.")).toBeVisible();
 
-  await page.getByRole("link", { name: "Memory" }).click();
+  await Promise.all([
+    page.waitForURL(/\/memory$/),
+    page.getByRole("link", { name: "Memory" }).click(),
+  ]);
   await page.reload();
   await expect(page.getByText("Reviewed evidence brief guidance")).toBeVisible();
   await expect(page.getByText(`Source run: ${runId}`)).toBeVisible();
