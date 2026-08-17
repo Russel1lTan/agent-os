@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  createRunSnapshot,
+  type Agent,
+  type MemoryItem,
+  type RunAction,
+  type RunState,
+  type Team,
+} from "@agent-os/domain";
+import type { GenerateRequest, GenerateResult, ModelRuntime } from "@agent-os/model-runtime";
+import type { QueueItem } from "@agent-os/persistence";
+
+import {
+  executeClaimedRun,
+  type ExecuteRunStore,
+  type RunExecutionRecord,
+} from "./execute-run.js";
+
+const OWNER_ID = "10000000-0000-4000-8000-000000000001";
+const COORDINATOR_ID = "20000000-0000-4000-8000-000000000001";
+const RESEARCHER_ID = "20000000-0000-4000-8000-000000000002";
+const TEAM_ID = "30000000-0000-4000-8000-000000000001";
+const RUN_ID = "60000000-0000-4000-8000-000000000001";
+
+function agent(id: string, name: string): Agent {
+  return {
+    id,
+    ownerId: OWNER_ID,
+    name,
+    avatar: null,
+    description: `${name} role`,
+    systemPrompt: `Act as ${name}.`,
+    model: { provider: "openai", model: "gpt-5", temperature: 0.2, maxOutputTokens: 2_000 },
+    memoryPolicy: { allowedScopes: ["global", "agent", "team"], budgetPercent: 15 },
+    skillLinks: [],
+    version: 1,
+    archivedAt: null,
+  };
+}
+
+function executionRecord(): RunExecutionRecord {
+  const agents = [agent(COORDINATOR_ID, "Coordinator"), agent(RESEARCHER_ID, "Researcher")];
+  const team: Team = {
+    id: TEAM_ID, ownerId: OWNER_ID, name: "Research Team", description: "Researches evidence", instructions: "Work sequentially.", coordinatorAgentId: COORDINATOR_ID, memoryBudgetPercent: 15,
+    members: [
+      { agentId: COORDINATOR_ID, responsibility: "Plan and synthesize", position: 0, canReceiveDelegation: true },
+      { agentId: RESEARCHER_ID, responsibility: "Research evidence", position: 1, canReceiveDelegation: true },
+    ], version: 1, archivedAt: null,
+  };
+  return {
+    id: RUN_ID, ownerId: OWNER_ID, goal: "Explain the evidence", state: { status: "queued", version: 0 }, inputTokenBudget: 1_000, memoryBudgetPercent: 20,
+    snapshot: createRunSnapshot({ team, agents, skills: [] }),
+  };
+}
+
+function memory(id: string, scope: MemoryItem["scope"], summary: string, tokenEstimate: number): MemoryItem {
+  return { id, ownerId: OWNER_ID, scope, summary, tags: summary.toLocaleLowerCase().includes("evidence") ? ["evidence"] : ["unrelated"], sourceRunId: RUN_ID, importance: 0.8, tokenEstimate, createdAt: "2026-08-17T00:00:00.000Z", lastAccessedAt: "2026-08-17T00:00:00.000Z", archivedAt: null, version: 1 };
+}
+
+class RecordingRuntime implements ModelRuntime {
+  readonly requests: GenerateRequest<unknown>[] = [];
+  readonly responses = [
+    { steps: [{ id: "research", agentId: RESEARCHER_ID, objective: "Research the evidence", completionCriteria: "Return evidence", dependsOn: [] }] },
+    { output: "Evidence result" },
+    { output: "Final answer" },
+  ];
+
+  async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+    this.requests.push(request as GenerateRequest<unknown>);
+    return { value: request.schema.parse(this.responses.shift()) as T, usage: { inputTokens: 30, cachedInputTokens: 3, outputTokens: 12 } };
+  }
+}
+
+class InMemoryStore implements ExecuteRunStore {
+  readonly retrievalLogs: Array<Record<string, unknown>> = [];
+  readonly usageRecords: Array<Record<string, unknown>> = [];
+  readonly outputs = new Map<string, string>();
+  plan: unknown = null;
+  finalOutput: string | null = null;
+
+  constructor(readonly run: RunExecutionRecord) {}
+  async findRun(runId: string) { return runId === this.run.id ? this.run : null; }
+  async isIdempotencyComplete() { return false; }
+  async transition(action: RunAction, _eventType: string): Promise<RunState> { this.run.state = { status: action.type === "COMPLETE" ? "completed" : this.run.state.status, version: this.run.state.version + 1 }; return this.run.state; }
+  async savePlan(plan: unknown) { this.plan = plan; }
+  async startStep() {}
+  async completeStep(stepId: string, output: string) { this.outputs.set(stepId, output); }
+  async saveFinalOutput(output: string) { this.finalOutput = output; }
+  async getRequestedControl() { return null; }
+  async pauseQueueItem() {}
+  async completeQueueItem() {}
+  async saveRetrievalLog(log: Record<string, unknown>) { this.retrievalLogs.push(log); }
+  async saveUsageRecord(record: Record<string, unknown>) { this.usageRecords.push(record); }
+}
+
+const queueItem: QueueItem = { id: "70000000-0000-4000-8000-000000000001", ownerId: OWNER_ID, runId: RUN_ID, stepId: null, idempotencyKey: `run:${RUN_ID}:execute`, attemptCount: 1, leaseOwner: "worker-a", leaseExpiresAt: "2026-08-17T01:00:00.000Z", payload: {} };
+
+describe("memory execution context", () => {
+  it("retrieves only allowed memory within the strict 15 percent budget and audits every model request", async () => {
+    const runtime = new RecordingRuntime();
+    const store = new InMemoryStore(executionRecord());
+    const memories = [
+      memory("80000000-0000-4000-8000-000000000001", { type: "global" }, "Evidence source checklist", 75),
+      memory("80000000-0000-4000-8000-000000000002", { type: "team", id: TEAM_ID }, "Evidence review rubric", 75),
+      memory("80000000-0000-4000-8000-000000000003", { type: "agent", id: RESEARCHER_ID }, "Evidence research method", 75),
+      memory("80000000-0000-4000-8000-000000000004", { type: "agent", id: "20000000-0000-4000-8000-000000000099" }, "Evidence from another agent", 10),
+      memory("80000000-0000-4000-8000-000000000005", { type: "global" }, "Unrelated deployment notes", 10),
+    ];
+
+    await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => memories, save: async (item) => item } }, queueItem);
+
+    expect(store.retrievalLogs).toHaveLength(3);
+    expect(store.usageRecords).toHaveLength(3);
+    expect(store.retrievalLogs.every((log) => Number(log.memoryTokens) <= 150)).toBe(true);
+    expect(store.retrievalLogs.every((log) => Number(log.taskTokens) > 0 && Array.isArray(log.queryTerms) && Array.isArray(log.selectedMemoryIds))).toBe(true);
+    expect(store.retrievalLogs[0]).toMatchObject({ candidateCount: 3, selectedMemoryIds: ["80000000-0000-4000-8000-000000000001", "80000000-0000-4000-8000-000000000002"], rejectionReasons: expect.arrayContaining([{ id: "80000000-0000-4000-8000-000000000004", reason: "scope_mismatch" }, { id: "80000000-0000-4000-8000-000000000005", reason: "irrelevant" }]) });
+    expect(runtime.requests[2]!.messages[1]!.content).toMatch(/Team instructions:[\s\S]*Prior outputs:[\s\S]*Selected memory:[\s\S]*Goal:/);
+  });
+
+  it("does not inject irrelevant memory but still persists a zero-selection audit", async () => {
+    const runtime = new RecordingRuntime();
+    const store = new InMemoryStore(executionRecord());
+    const irrelevant = memory("80000000-0000-4000-8000-000000000006", { type: "global" }, "Quarterly payroll policy", 10);
+
+    await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => [irrelevant], save: async (item) => item } }, queueItem);
+
+    expect(store.retrievalLogs[0]).toMatchObject({ selectedMemoryIds: [], memoryTokens: 0, rejectionReasons: [{ id: irrelevant.id, reason: "irrelevant" }] });
+    expect(runtime.requests[0]!.messages[1]!.content).not.toContain("Selected memory:");
+  });
+});

@@ -83,6 +83,8 @@ function executionRecord(): RunExecutionRecord {
     ownerId: OWNER_ID,
     goal: "Explain the evidence and review it.",
     state: { status: "queued", version: 0 },
+    inputTokenBudget: 10_000,
+    memoryBudgetPercent: 15,
     snapshot: createRunSnapshot({ team, agents, skills: [] }),
   };
 }
@@ -147,7 +149,16 @@ class InMemoryRunStore implements ExecuteRunStore {
   ): Promise<void> {
     this.completedKeys.add(idempotencyKey);
   }
+
+  async saveRetrievalLog(): Promise<void> {}
+
+  async saveUsageRecord(): Promise<void> {}
 }
+
+const emptyMemory = {
+  async listCandidates() { return []; },
+  async save<T>(item: T) { return item; },
+};
 
 describe("executeClaimedRun", () => {
   it("plans, delegates sequentially, synthesizes, and ignores redelivery", async () => {
@@ -187,8 +198,8 @@ describe("executeClaimedRun", () => {
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store }, queueItem);
-    await executeClaimedRun({ runtime, store }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: emptyMemory }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: emptyMemory }, queueItem);
 
     expect(store.run.state).toEqual({ status: "completed", version: 5 });
     expect(store.events).toEqual([
@@ -241,7 +252,7 @@ describe("executeClaimedRun", () => {
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: emptyMemory }, queueItem);
 
     expect(store.run.state).toEqual({ status: "paused", version: 4 });
     expect(store.pausedQueueItems).toEqual(new Set([queueItem.id]));
@@ -277,7 +288,7 @@ describe("executeClaimedRun", () => {
       payload: {},
     };
 
-    await executeClaimedRun({ runtime, store }, queueItem);
+    await executeClaimedRun({ runtime, store, memory: emptyMemory }, queueItem);
 
     expect(store.run.state).toEqual({ status: "cancelled", version: 4 });
     expect(store.completedKeys).toEqual(new Set([queueItem.idempotencyKey]));

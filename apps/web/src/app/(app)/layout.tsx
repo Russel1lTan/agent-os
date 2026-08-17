@@ -8,6 +8,7 @@ const navigation = [
   { href: "/agents", label: "Agents", icon: AgentsIcon },
   { href: "/skills", label: "Skills", icon: SkillsIcon },
   { href: "/teams", label: "Teams", icon: TeamsIcon },
+  { href: "/memory", label: "Memory", icon: SkillsIcon },
 ];
 
 export default function AppLayout({ children }: { children: ReactNode }) {

@@ -7,7 +7,7 @@ import type { TimelineEvent, TimelineStep } from "@/features/runs/run-timeline";
 export type UsageRecord = { inputTokens: number; cachedInputTokens: number; outputTokens: number };
 export type RunDetail = {
   id: string; goal: string; status: RunStatus; version: number; inputTokenBudget: number; memoryBudgetPercent: number; finalOutput: string | null;
-  events: TimelineEvent[]; steps: TimelineStep[]; usage: UsageRecord[];
+  events: TimelineEvent[]; steps: TimelineStep[]; usage: UsageRecord[]; memoryScopes: Array<{ type: "global" } | { type: "agent" | "team"; id: string }>;
 };
 
 const DEMO_RUNS_KEY = "__agentOsDemoRuns";
@@ -15,13 +15,14 @@ const demoRuns = ((globalThis as typeof globalThis & { [DEMO_RUNS_KEY]?: Map<str
 
 export function mapDetail(run: Record<string, unknown>, events: Record<string, unknown>[], steps: Record<string, unknown>[], usage: Record<string, unknown>[]): RunDetail {
   const task = run.tasks as { goal?: string } | { goal?: string }[] | null;
-  const snapshot = run.config_snapshot as { agents?: { id: string; name: string }[] } | null;
+  const snapshot = run.config_snapshot as { agents?: { id: string; name: string }[]; team?: { id?: string } } | null;
   const agents = new Map((snapshot?.agents ?? []).map((agent) => [agent.id, agent.name]));
   return {
     id: String(run.id), goal: Array.isArray(task) ? String(task[0]?.goal ?? "") : String(task?.goal ?? ""), status: run.status as RunStatus, version: Number(run.version), inputTokenBudget: Number(run.input_token_budget), memoryBudgetPercent: Number(run.memory_budget_percent), finalOutput: typeof run.final_output === "string" ? run.final_output : null,
     events: events.map((event) => ({ sequence: Number(event.sequence), eventType: String(event.event_type), createdAt: String(event.created_at), payload: (event.payload ?? {}) as Record<string, unknown> })),
     steps: steps.map((step) => ({ id: String(step.id), position: Number(step.position), objective: String(step.objective), status: step.status as TimelineStep["status"], output: typeof step.output === "string" ? step.output : null, assigneeName: agents.get(String(step.assignee_agent_id)) ?? null, attemptCount: Number(step.attempt_count ?? 0) })),
     usage: usage.map((record) => ({ inputTokens: Number(record.input_tokens), cachedInputTokens: Number(record.cached_input_tokens), outputTokens: Number(record.output_tokens) })),
+    memoryScopes: [{ type: "global" }, ...(snapshot?.agents ?? []).map((agent) => ({ type: "agent" as const, id: agent.id })), ...(snapshot?.team?.id ? [{ type: "team" as const, id: snapshot.team.id }] : [])],
   };
 }
 
@@ -41,7 +42,7 @@ export async function loadRunDetail(ownerId: string, runId: string): Promise<Run
 export async function submitTaskRun(ownerId: string, input: { teamId: string; goal: string; inputTokenBudget: number; memoryBudgetPercent: number }) {
   if (isDemoMode()) {
     const id = crypto.randomUUID();
-    demoRuns.set(id, { id, goal: input.goal, status: "queued", version: 0, inputTokenBudget: input.inputTokenBudget, memoryBudgetPercent: input.memoryBudgetPercent, finalOutput: null, events: [{ sequence: 1, eventType: "task_queued", createdAt: new Date().toISOString(), payload: {} }], steps: [], usage: [] });
+    demoRuns.set(id, { id, goal: input.goal, status: "queued", version: 0, inputTokenBudget: input.inputTokenBudget, memoryBudgetPercent: input.memoryBudgetPercent, finalOutput: null, events: [{ sequence: 1, eventType: "task_queued", createdAt: new Date().toISOString(), payload: {} }], steps: [], usage: [], memoryScopes: [{ type: "global" }, { type: "agent", id: "11111111-1111-4111-8111-111111111111" }, { type: "agent", id: "22222222-2222-4222-8222-222222222222" }, { type: "team", id: "44444444-4444-4444-8444-444444444444" }] });
     return id;
   }
   const client = await createClient();
