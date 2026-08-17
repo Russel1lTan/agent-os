@@ -5,10 +5,12 @@ import {
   QueueLeaseLostError,
   type QueueItem,
   type QueueRepository,
+  type SqlExecutor,
 } from "@agent-os/persistence";
 
 import { recoverExecutionState, runRecoveryIteration } from "./recovery.js";
 import { describeTerminalError, redactSecrets } from "./redact.js";
+import { SupabaseExecutionStore } from "./supabase-execution-store.js";
 
 const QUEUE_ITEM: QueueItem = {
   id: "70000000-0000-4000-8000-000000000010",
@@ -27,6 +29,7 @@ const QUEUE_ITEM: QueueItem = {
 class ReclaimingQueue implements QueueRepository {
   claims = 0;
   completed: string[] = [];
+  deadItems: string[] = [];
 
   async claim(): Promise<QueueItem | null> {
     this.claims += 1;
@@ -38,7 +41,9 @@ class ReclaimingQueue implements QueueRepository {
   }
 
   async reschedule(): Promise<void> {}
-  async dead(): Promise<void> {}
+  async dead(queueItemId: string): Promise<void> {
+    this.deadItems.push(queueItemId);
+  }
 }
 
 describe("recovery", () => {
@@ -74,6 +79,44 @@ describe("recovery", () => {
       queueItemId: QUEUE_ITEM.id,
     });
     expect(queue.completed).toEqual([]);
+  });
+
+  it("returns lease_lost when a fenced transition reports SQLSTATE 55000", async () => {
+    const queue = new ReclaimingQueue();
+    const exhausted: Error[] = [];
+    const databaseError = Object.assign(new Error("queue lease lost"), {
+      code: "55000",
+    });
+    const executor: SqlExecutor = {
+      async query(): Promise<never> {
+        throw databaseError;
+      },
+    };
+    const store = new SupabaseExecutionStore(executor);
+
+    const result = await runRecoveryIteration({
+      queue,
+      workerId: "worker-recovery",
+      execute: async (item) => {
+        await store.transition(
+          { queueItemId: item.id, leaseToken: item.leaseToken },
+          item.runId,
+          { status: "queued", version: 0 },
+          { type: "START_PLANNING" },
+          "planning_started",
+        );
+      },
+      onExhausted: async (_item, error) => {
+        exhausted.push(error);
+      },
+    });
+
+    expect(result).toEqual({
+      status: "lease_lost",
+      queueItemId: QUEUE_ITEM.id,
+    });
+    expect(exhausted).toEqual([]);
+    expect(queue.deadItems).toEqual([]);
   });
 
   it("reuses completed steps after restart", () => {
@@ -129,6 +172,37 @@ describe("safe diagnostics", () => {
     expect(redactSecrets("publishable status remains readable")).toBe(
       "publishable status remains readable",
     );
+  });
+
+  it("redacts decoded service-role JWTs with realistic payload ordering only", () => {
+    const serviceRoleJwt =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InByb2plY3QtcmVmIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4Njk0MDAwMCwiZXhwIjoxNzg2OTQzNjAwfQ.realistic-signature";
+    const authenticatedJwt =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InByb2plY3QtcmVmIiwicm9sZSI6ImF1dGhlbnRpY2F0ZWQiLCJzdWIiOiJ1c2VyLWlkIiwiaWF0IjoxNzg2OTQwMDAwfQ.realistic-signature";
+
+    expect(serviceRoleJwt).not.toContain("c2VydmljZV9yb2xl");
+    expect(redactSecrets(`database rejected ${serviceRoleJwt}`)).toBe(
+      "database rejected [REDACTED]",
+    );
+    expect(redactSecrets(`database rejected ${serviceRoleJwt}-`)).toBe(
+      "database rejected [REDACTED]",
+    );
+    expect(redactSecrets(`ordinary token ${authenticatedJwt}`)).toBe(
+      `ordinary token ${authenticatedJwt}`,
+    );
+    expect(
+      redactSecrets(
+        "Supabase service key: eyJhbGciOiJIUzI1NiJ9.bm90LWpzb24.signature",
+      ),
+    ).toBe("Supabase service key: [REDACTED]");
+    expect(
+      redactSecrets("publishable key sb_publishable_0123456789abcdefgh"),
+    ).toBe("publishable key sb_publishable_0123456789abcdefgh");
+    expect(
+      redactSecrets(
+        "SUPABASE_PUBLISHABLE_KEY=sb_publishable_0123456789abcdefgh",
+      ),
+    ).toBe("SUPABASE_PUBLISHABLE_KEY=sb_publishable_0123456789abcdefgh");
   });
 
   it("returns a safe user summary and structured code for terminal errors", () => {

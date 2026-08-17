@@ -30,9 +30,8 @@ export default async function DashboardPage() {
             </span>
           </div>
           <strong>{statusLabel(health.runtimeStatus)}</strong>
-          <p>
-            Configuration: {health.runtime} · {health.runtimeEvidence}
-          </p>
+          <p>Configuration: {health.runtime}</p>
+          <p>Evidence: {health.runtimeEvidence}</p>
           <p>{health.usageRequests} recorded model requests</p>
         </section>
         <section aria-label="Run health" className="health-panel">

@@ -24,16 +24,48 @@ const USER_SUMMARIES: Record<TerminalError["code"], string> = {
     "The run could not be completed. Review the safe diagnostic code and retry if appropriate.",
 };
 
+const JWT_PATTERN =
+  /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{1,4096}(?![A-Za-z0-9_-])/g;
+const MAX_JWT_PAYLOAD_BYTES = 8_192;
+
+function hasServiceRoleClaim(token: string): boolean {
+  const payload = token.split(".", 3)[1];
+  if (payload === undefined || payload.length > MAX_JWT_PAYLOAD_BYTES) {
+    return false;
+  }
+
+  try {
+    const decoded = Buffer.from(payload, "base64url");
+    if (decoded.byteLength > MAX_JWT_PAYLOAD_BYTES) return false;
+    const claims: unknown = JSON.parse(decoded.toString("utf8"));
+    return (
+      typeof claims === "object" &&
+      claims !== null &&
+      !Array.isArray(claims) &&
+      "role" in claims &&
+      claims.role === "service_role"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function redactServiceRoleJwts(input: string): string {
+  return input.replace(JWT_PATTERN, (token) =>
+    hasServiceRoleClaim(token) ? "[REDACTED]" : token,
+  );
+}
+
 export function redactSecrets(input: string): string {
-  return input
+  return redactServiceRoleJwts(input)
     .replace(/\b(sk-[A-Za-z0-9_-]{8,})\b/g, "[REDACTED]")
     .replace(/\b(sb_secret_[A-Za-z0-9_-]{8,})\b/g, "[REDACTED]")
     .replace(
-      /\beyJ[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*c2VydmljZV9yb2xl[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\b/g,
-      "[REDACTED]",
+      /(\b(?:Supabase[\s_-]+)?service(?:[\s_-]+role)?[\s_-]+key\s*(?:[=:]\s*)?)[^\s,;]+/gi,
+      "$1[REDACTED]",
     )
     .replace(
-      /\b((?:OPENAI|SUPABASE)_[A-Z0-9_]*KEY\s*[=:]\s*)[^\s,;]+/gi,
+      /\b((?:OPENAI_[A-Z0-9_]*KEY|SUPABASE_(?:SECRET|SERVICE(?:_ROLE)?)_KEY)\s*[=:]\s*)[^\s,;]+/gi,
       "$1[REDACTED]",
     )
     .replace(/\b(Bearer\s+)[^\s,;]+/gi, "$1[REDACTED]");

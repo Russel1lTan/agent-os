@@ -84,3 +84,34 @@ RED: added tests for `sb_secret_...`, a legacy service-role JWT, and ordinary te
 The only unclosed verification is a fresh local rerun of the now-27-case focused pgTAP file, the selector-corrected Chrome E2E, and production build. Their prior runs either passed the core behavior or failed only at the documented environment/selector boundary; CI is configured to execute all three from a clean Supabase/Chromium environment.
 
 Implementation commit: `08de63a` (`fix: fence durable execution claims`). The evidence/report update is committed separately so the implementation commit remains independently reviewable.
+
+## Review fix round 2
+
+### Root causes and RED evidence
+
+- Legacy JWT redaction searched the encoded payload for one literal base64 substring. Base64 alignment changes when realistic claims precede `role`, so a payload ordered as `iss`, `ref`, `role`, `iat`, `exp` leaked the entire service-role token. The focused RED command `npm test -- --run apps/worker/src/recovery.test.ts apps/worker/src/supabase-execution-store.test.ts packages/persistence/src/supabase/run-audit-repository.test.ts apps/web/src/lib/dashboard-health.test.ts` produced 4 failing files, 9 failed tests, and 11 passes; the realistic service-role JWT was returned verbatim. A second targeted RED proved `SUPABASE_PUBLISHABLE_KEY=sb_publishable_...` was over-redacted, and a boundary RED proved a signature ending in `-` was only partially replaced as `[REDACTED]-`.
+- Runtime health used the OR of any recent run update, queue update, or usage record. Merely submitting a queued task therefore marked runtime, run, and queue healthy. In the same 9-failure RED run, a new queued task was healthy instead of unknown, a recent failed model attempt counted as positive proof, and evidence copy described generic durable activity rather than an active worker claim or successful model use.
+- Lease translation was a private queue-repository helper. Raw SQLSTATE `55000` from the execution store and attempt-audit RPC escaped as a generic error, so `runRecoveryIteration` followed terminal exhaustion/dead-letter handling. The RED run showed both adapters returning the raw database error and the recovery result becoming `dead` instead of `lease_lost`.
+
+### GREEN implementation
+
+- JWT-shaped tokens are now matched with bounded header/payload/signature components, their payload is base64url-decoded and JSON-parsed inside a non-throwing bounded helper, and the whole token is redacted only when the decoded object has `role === 'service_role'`. Decoded contents are never returned or logged. Explicit Supabase service-key labels fail closed even for malformed payloads. Ordinary authenticated JWTs and `sb_publishable_...` values, including `SUPABASE_PUBLISHABLE_KEY`, remain visible; existing API-key and bearer-token redaction remains intact.
+- Health now requires worker evidence: a recent `leased` queue item with an unexpired lease and/or a recent `usage_records.outcome = 'succeeded'`. Queued run creation, generic run updates, completed queue timestamps, and failed model attempts cannot create a positive state. Stale leases and recent terminal failures still take precedence as degraded; no worker proof is unknown. Usage and all other health queries remain explicitly owner-scoped, and configuration/evidence copy is rendered separately.
+- `QueueLeaseLostError` and `translateQueueLeaseError` now live in one exported persistence helper. Queue terminal methods retain the same behavior, the production execution store routes every fenced recovery/mutation query through the translator, and the atomic attempt-audit boundary translates the same guard error. Recovery tests exercise a raw transition SQLSTATE and prove `lease_lost` is returned without calling `onExhausted` or `dead`.
+
+### GREEN commands and results
+
+- Focused command after all changes: `npm test -- --run apps/worker/src/recovery.test.ts apps/worker/src/supabase-execution-store.test.ts packages/persistence/src/supabase/run-audit-repository.test.ts apps/web/src/lib/dashboard-health.test.ts` — 4 files, 20/20 tests passed.
+- Integration-inclusive full command: `$env:AGENT_OS_TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres'; npm test` — 25 files, 102/102 tests passed.
+- `npm run format:check` — passed; all scoped files use Prettier, including the new shared lease-error helper.
+- `npm run typecheck` — passed for core and the web workspace. The first pass correctly exposed an `exactOptionalPropertyTypes` mapping error; the mapping was changed to omit absent usage outcomes, and the fresh rerun passed.
+- `npm run lint` — passed.
+- `npm run build` — blocked by sandbox `EPERM` opening `apps/web/.next/trace-build`, the same environment write restriction documented in round 1.
+- `npx supabase test db supabase/tests/execution_fencing.test.sql` — blocked before pgTAP execution by sandbox `EPERM` writing `C:\Users\11vac\.supabase\telemetry.json.tmp...`; no new database failure was observed.
+- Chrome E2E was not rerun because the browser/server path still requires the unavailable elevated environment. The prior run's core recovered state passed, with only the already-fixed duplicate final-output locator outstanding.
+
+### Self-review and commit state
+
+- Mutation review: removing the decoded-role comparison makes the realistic JWT test fail; treating any usage as success makes the failed-attempt health test fail; removing either adapter translation makes its typed-error test fail, and removing the store translation also changes recovery from `lease_lost` to `dead` while invoking exhaustion/dead-letter behavior.
+- No migration, privilege, recovery-phase behavior, terminal-complete acknowledgement behavior, or `progress.md` content changed in this round.
+- The implementation and this report were ready to commit after fresh verification, but the subagent's required worktree-index write was rejected by the external approval quota. The root task must create the round-2 commit from a session with repository metadata access and record its hash here.

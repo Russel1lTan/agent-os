@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { QueueLeaseLostError } from "./queue-repository.js";
 import { SupabaseRunAuditRepository } from "./run-audit-repository.js";
 
 const OWNER_ID = "10000000-0000-4000-8000-000000000001";
@@ -85,5 +86,49 @@ describe("SupabaseRunAuditRepository", () => {
         ],
       }),
     ]);
+  });
+
+  it("translates an audit lease guard failure into QueueLeaseLostError", async () => {
+    const databaseError = Object.assign(new Error("queue lease lost"), {
+      code: "55000",
+    });
+    const repository = new SupabaseRunAuditRepository({
+      async query(): Promise<never> {
+        throw databaseError;
+      },
+    });
+
+    await expect(
+      repository.saveAttemptAudit(FENCE, {
+        retrieval: {
+          ownerId: OWNER_ID,
+          runId: RUN_ID,
+          stepId: null,
+          requestKey: "planning",
+          attemptIndex: 0,
+          outcome: "provider_error",
+          queryTerms: [],
+          candidateCount: 0,
+          selectedMemoryIds: [],
+          rejectionReasons: [],
+          memoryTokens: 0,
+          taskTokens: 10,
+          durationMs: 1,
+        },
+        usage: {
+          ownerId: OWNER_ID,
+          runId: RUN_ID,
+          stepId: null,
+          requestKey: "planning",
+          attemptIndex: 0,
+          outcome: "provider_error",
+          model: "gpt-5",
+          requestClass: "planning",
+          inputTokens: 1,
+          cachedInputTokens: 0,
+          outputTokens: 0,
+        },
+      }),
+    ).rejects.toBeInstanceOf(QueueLeaseLostError);
   });
 });

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { ExecutionFence, SqlExecutor } from "@agent-os/persistence";
+import {
+  QueueLeaseLostError,
+  type ExecutionFence,
+  type SqlExecutor,
+} from "@agent-os/persistence";
 
 import { SupabaseExecutionStore } from "./supabase-execution-store.js";
 
@@ -15,7 +19,9 @@ class ScriptedExecutor implements SqlExecutor {
     [];
 
   constructor(
-    private readonly responses: Array<readonly Record<string, unknown>[]>,
+    private readonly responses: Array<
+      readonly Record<string, unknown>[] | Error
+    >,
   ) {}
 
   async query<T extends Record<string, unknown>>(
@@ -23,7 +29,9 @@ class ScriptedExecutor implements SqlExecutor {
     parameters: readonly unknown[] = [],
   ): Promise<readonly T[]> {
     this.statements.push({ text, parameters });
-    return (this.responses.shift() ?? []) as readonly T[];
+    const response = this.responses.shift() ?? [];
+    if (response instanceof Error) throw response;
+    return response as readonly T[];
   }
 }
 
@@ -108,5 +116,24 @@ describe("SupabaseExecutionStore", () => {
       expect.stringContaining("private.pause_queue_item"),
       expect.stringContaining("private.complete_queue_item"),
     ]);
+  });
+
+  it("translates a transition lease guard failure into QueueLeaseLostError", async () => {
+    const databaseError = Object.assign(new Error("queue lease lost"), {
+      code: "55000",
+    });
+    const store = new SupabaseExecutionStore(
+      new ScriptedExecutor([databaseError]),
+    );
+
+    await expect(
+      store.transition(
+        FENCE,
+        RUN_ID,
+        { status: "queued", version: 0 },
+        { type: "START_PLANNING" },
+        "planning_started",
+      ),
+    ).rejects.toBeInstanceOf(QueueLeaseLostError);
   });
 });

@@ -4,7 +4,11 @@ import {
   type RunSnapshot,
   type RunState,
 } from "@agent-os/domain";
-import type { ExecutionFence, SqlExecutor } from "@agent-os/persistence";
+import {
+  translateQueueLeaseError,
+  type ExecutionFence,
+  type SqlExecutor,
+} from "@agent-os/persistence";
 
 import type { ExecuteRunStore, RunExecutionRecord } from "./execute-run.js";
 
@@ -38,6 +42,17 @@ function fenceParameters(fence: ExecutionFence): readonly [string, string] {
 
 export class SupabaseExecutionStore implements ExecuteRunStore {
   constructor(private readonly executor: SqlExecutor) {}
+
+  private async fencedQuery<T extends Record<string, unknown>>(
+    text: string,
+    parameters: readonly unknown[],
+  ): Promise<readonly T[]> {
+    try {
+      return await this.executor.query<T>(text, parameters);
+    } catch (error) {
+      translateQueueLeaseError(error);
+    }
+  }
 
   async findRun(runId: string): Promise<RunExecutionRecord | null> {
     const rows = await this.executor.query<ExecutionRunRow>(
@@ -81,7 +96,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
   }
 
   async loadRecoveryState(fence: ExecutionFence) {
-    const rows = await this.executor.query<RecoveryRow>(
+    const rows = await this.fencedQuery<RecoveryRow>(
       "select private.load_execution_recovery($1, $2) as recovery",
       fenceParameters(fence),
     );
@@ -100,7 +115,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     eventType: string,
   ): Promise<RunState> {
     const next = transitionRun(state, action);
-    const rows = await this.executor.query<TransitionRow>(
+    const rows = await this.fencedQuery<TransitionRow>(
       "select * from private.transition_execution_run($1, $2, $3, $4, $5::jsonb)",
       [
         ...fenceParameters(fence),
@@ -121,7 +136,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     _runId: string,
     plan: unknown,
   ): Promise<void> {
-    await this.executor.query(
+    await this.fencedQuery(
       "select private.save_execution_plan($1, $2, $3::jsonb)",
       [...fenceParameters(fence), plan],
     );
@@ -133,10 +148,10 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     stepId: string,
     _agentId: string,
   ): Promise<void> {
-    await this.executor.query(
-      "select private.start_execution_step($1, $2, $3)",
-      [...fenceParameters(fence), stepId],
-    );
+    await this.fencedQuery("select private.start_execution_step($1, $2, $3)", [
+      ...fenceParameters(fence),
+      stepId,
+    ]);
   }
 
   async completeStep(
@@ -145,7 +160,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     stepId: string,
     output: string,
   ): Promise<void> {
-    await this.executor.query(
+    await this.fencedQuery(
       "select private.complete_execution_step($1, $2, $3, $4)",
       [...fenceParameters(fence), stepId, output],
     );
@@ -156,7 +171,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     _runId: string,
     output: string,
   ): Promise<void> {
-    await this.executor.query(
+    await this.fencedQuery(
       "select private.save_execution_final_output($1, $2, $3)",
       [...fenceParameters(fence), output],
     );
@@ -183,7 +198,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
   }
 
   async pauseQueueItem(fence: ExecutionFence): Promise<void> {
-    await this.executor.query(
+    await this.fencedQuery(
       "select private.pause_queue_item($1, $2)",
       fenceParameters(fence),
     );
@@ -193,7 +208,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     fence: ExecutionFence,
     _idempotencyKey: string,
   ): Promise<void> {
-    await this.executor.query(
+    await this.fencedQuery(
       "select private.complete_queue_item($1, $2)",
       fenceParameters(fence),
     );

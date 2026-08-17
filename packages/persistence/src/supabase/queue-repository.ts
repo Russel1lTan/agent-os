@@ -1,5 +1,8 @@
 import type { QueueItem, QueueRepository } from "../ports.js";
+import { translateQueueLeaseError } from "./lease-error.js";
 import type { SqlExecutor } from "./sql-executor.js";
+
+export { QueueLeaseLostError } from "./lease-error.js";
 
 type QueueRow = {
   id: string;
@@ -14,15 +17,6 @@ type QueueRow = {
   lease_expires_at: string | Date | null;
   payload: Record<string, unknown>;
 };
-
-type DatabaseError = Error & { code?: string };
-
-export class QueueLeaseLostError extends Error {
-  constructor(options?: ErrorOptions) {
-    super("Queue lease lost", options);
-    this.name = "QueueLeaseLostError";
-  }
-}
 
 function mapClaimedRow(row: QueueRow): QueueItem {
   if (
@@ -52,18 +46,6 @@ function mapClaimedRow(row: QueueRow): QueueItem {
   };
 }
 
-function translateLeaseError(error: unknown): never {
-  const databaseError = error as DatabaseError;
-  if (
-    databaseError instanceof Error &&
-    databaseError.code === "55000" &&
-    databaseError.message.includes("queue lease lost")
-  ) {
-    throw new QueueLeaseLostError({ cause: databaseError });
-  }
-  throw error;
-}
-
 export class SupabaseQueueRepository implements QueueRepository {
   constructor(private readonly executor: SqlExecutor) {}
 
@@ -86,7 +68,7 @@ export class SupabaseQueueRepository implements QueueRepository {
         leaseToken,
       ]);
     } catch (error) {
-      translateLeaseError(error);
+      translateQueueLeaseError(error);
     }
   }
 
@@ -101,7 +83,7 @@ export class SupabaseQueueRepository implements QueueRepository {
         [queueItemId, leaseToken, availableAt],
       );
     } catch (error) {
-      translateLeaseError(error);
+      translateQueueLeaseError(error);
     }
   }
 
@@ -112,7 +94,7 @@ export class SupabaseQueueRepository implements QueueRepository {
         leaseToken,
       ]);
     } catch (error) {
-      translateLeaseError(error);
+      translateQueueLeaseError(error);
     }
   }
 }

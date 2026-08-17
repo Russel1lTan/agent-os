@@ -29,6 +29,7 @@ export type UsageRecord = {
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
+  outcome?: PersistedUsageRecord["outcome"];
 };
 export type RunDetail = {
   id: string;
@@ -121,6 +122,9 @@ export function mapDetail(
       inputTokens: Number(record.input_tokens),
       cachedInputTokens: Number(record.cached_input_tokens),
       outputTokens: Number(record.output_tokens),
+      ...(typeof record.outcome === "string"
+        ? { outcome: record.outcome as PersistedUsageRecord["outcome"] }
+        : {}),
     })),
     memoryScopes: [
       { type: "global" },
@@ -173,7 +177,7 @@ export async function loadRunDetail(
       .order("position"),
     client
       .from("usage_records")
-      .select("input_tokens, cached_input_tokens, output_tokens")
+      .select("input_tokens, cached_input_tokens, output_tokens, outcome")
       .eq("owner_id", ownerId)
       .eq("run_id", runId),
   ]);
@@ -209,6 +213,7 @@ export function deriveDashboardHealth(input: {
   runs: HealthRun[];
   queueItems: HealthQueueItem[];
   usageCreatedAt: string[];
+  successfulUsageCreatedAt: string[];
   now?: Date;
 }): DashboardHealth {
   const now = input.now ?? new Date();
@@ -225,41 +230,45 @@ export function deriveDashboardHealth(input: {
       run.status === "failed" &&
       isRecent(run.updatedAt, now, RECENT_FAILURE_MS),
   ).length;
-  const recentRunActivity = runs.some((run) =>
-    isRecent(run.updatedAt, now, RECENT_ACTIVITY_MS),
+  const activeWorkerClaim = queueItems.some(
+    (item) =>
+      item.status === "leased" &&
+      item.leaseExpiresAt !== null &&
+      new Date(item.leaseExpiresAt).getTime() > now.getTime() &&
+      isRecent(item.updatedAt, now, RECENT_ACTIVITY_MS),
   );
-  const recentQueueActivity = queueItems.some((item) =>
-    isRecent(item.updatedAt, now, RECENT_ACTIVITY_MS),
-  );
-  const recentUsageActivity = input.usageCreatedAt.some((createdAt) =>
-    isRecent(createdAt, now, RECENT_ACTIVITY_MS),
+  const recentSuccessfulUsage = input.successfulUsageCreatedAt.some(
+    (createdAt) => isRecent(createdAt, now, RECENT_ACTIVITY_MS),
   );
   const degraded = staleLeaseCount > 0 || recentFailureCount > 0;
-  const observedActivity =
-    recentRunActivity || recentQueueActivity || recentUsageActivity;
+  const workerEvidence = activeWorkerClaim || recentSuccessfulUsage;
 
   return {
     runtime: input.runtime,
     runtimeStatus: degraded
       ? "degraded"
-      : observedActivity
+      : workerEvidence
         ? "healthy"
         : "unknown",
     runtimeEvidence: degraded
       ? `${staleLeaseCount} stale leases · ${recentFailureCount} recent failures`
-      : observedActivity
-        ? "Observed recent durable activity"
-        : "No recent durable activity",
+      : activeWorkerClaim && recentSuccessfulUsage
+        ? "Observed an active worker claim and successful model usage"
+        : activeWorkerClaim
+          ? "Observed an active worker claim"
+          : recentSuccessfulUsage
+            ? "Observed successful model usage"
+            : "No recent worker claim or successful model usage",
     queueStatus:
       staleLeaseCount > 0
         ? "degraded"
-        : recentQueueActivity
+        : activeWorkerClaim
           ? "healthy"
           : "unknown",
     runStatus:
       recentFailureCount > 0
         ? "degraded"
-        : recentRunActivity
+        : recentSuccessfulUsage
           ? "healthy"
           : "unknown",
     staleLeaseCount,
@@ -292,6 +301,11 @@ export async function loadDashboardHealth(
         updatedAt: run.updatedAt,
       })),
       usageCreatedAt: runs.flatMap((run) => run.usage.map(() => run.updatedAt)),
+      successfulUsageCreatedAt: runs.flatMap((run) =>
+        run.usage
+          .filter((record) => record.outcome === "succeeded")
+          .map(() => run.updatedAt),
+      ),
     });
   }
   const client = await createClient();
@@ -305,7 +319,10 @@ export async function loadDashboardHealth(
       .from("queue_items")
       .select("status, lease_expires_at, updated_at")
       .eq("owner_id", ownerId),
-    client.from("usage_records").select("created_at").eq("owner_id", ownerId),
+    client
+      .from("usage_records")
+      .select("created_at, outcome")
+      .eq("owner_id", ownerId),
   ]);
   if (runError ?? queueError ?? usageError)
     throw new Error((runError ?? queueError ?? usageError)?.message);
@@ -324,6 +341,9 @@ export async function loadDashboardHealth(
       updatedAt: String(item.updated_at),
     })),
     usageCreatedAt: (usage ?? []).map((record) => String(record.created_at)),
+    successfulUsageCreatedAt: (usage ?? [])
+      .filter((record) => record.outcome === "succeeded")
+      .map((record) => String(record.created_at)),
   });
 }
 
