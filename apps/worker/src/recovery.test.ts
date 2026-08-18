@@ -80,7 +80,7 @@ describe("recovery", () => {
       queue,
       workerId: "worker-recovery",
       execute: async (item) => queue.complete(item.id, item.leaseToken),
-      onExhausted: async () => undefined,
+      onExhausted: async () => "dead",
     });
 
     expect(result).toEqual({ status: "executed", queueItemId: QUEUE_ITEM.id });
@@ -97,7 +97,7 @@ describe("recovery", () => {
       execute: async () => {
         throw new QueueLeaseLostError();
       },
-      onExhausted: async () => undefined,
+      onExhausted: async () => "dead",
     });
 
     expect(result).toEqual({
@@ -134,6 +134,7 @@ describe("recovery", () => {
       },
       onExhausted: async (_item, error) => {
         exhausted.push(error);
+        return "dead";
       },
     });
 
@@ -173,6 +174,56 @@ describe("recovery", () => {
     expect(recovered.completedOutputs.size).toBe(0);
     expect(recovered.canRun("review")).toBe(false);
   });
+
+  it("returns acknowledged without dead-lettering when exhausted work is already terminal", async () => {
+    const queue = new ReclaimingQueue();
+
+    const result = await runRecoveryIteration({
+      queue,
+      workerId: "worker-recovery",
+      execute: async () => {
+        throw new RuntimeError("authentication");
+      },
+      onExhausted: async () => "handled",
+    });
+
+    expect(result).toEqual({
+      status: "acknowledged",
+      queueItemId: QUEUE_ITEM.id,
+    });
+    expect(queue.deadItems).toEqual([]);
+  });
+
+  it("leaves terminal work reclaimable when acknowledgement fails transiently", async () => {
+    const failingQueue = new ReclaimingQueue();
+
+    await expect(
+      runRecoveryIteration({
+        queue: failingQueue,
+        workerId: "worker-recovery",
+        execute: async () => {
+          throw new RuntimeError("authentication");
+        },
+        onExhausted: async () => {
+          throw new Error("temporary acknowledgement failure");
+        },
+      }),
+    ).rejects.toThrow("temporary acknowledgement failure");
+    expect(failingQueue.deadItems).toEqual([]);
+
+    const reclaimedQueue = new ReclaimingQueue();
+    await expect(
+      runRecoveryIteration({
+        queue: reclaimedQueue,
+        workerId: "worker-recovery",
+        execute: async () => {
+          throw new RuntimeError("authentication");
+        },
+        onExhausted: async () => "handled",
+      }),
+    ).resolves.toEqual({ status: "acknowledged", queueItemId: QUEUE_ITEM.id });
+    expect(reclaimedQueue.deadItems).toEqual([]);
+  });
 });
 
 describe("lease heartbeat", () => {
@@ -205,7 +256,7 @@ describe("lease heartbeat", () => {
         executionSignal = signal;
         await execution;
       },
-      onExhausted: async () => undefined,
+      onExhausted: async () => "dead",
     });
     await vi.advanceTimersByTimeAsync(20_000);
 
@@ -242,6 +293,7 @@ describe("lease heartbeat", () => {
         }),
       onExhausted: async (_item, error) => {
         exhausted.push(error);
+        return "dead";
       },
     });
     await vi.advanceTimersByTimeAsync(20_000);
@@ -287,7 +339,7 @@ describe("lease heartbeat", () => {
             once: true,
           });
         }),
-      onExhausted: async () => undefined,
+      onExhausted: async () => "dead",
     });
     await vi.advanceTimersByTimeAsync(25_000);
 
@@ -314,7 +366,7 @@ describe("lease heartbeat", () => {
             once: true,
           });
         }),
-      onExhausted: async () => undefined,
+      onExhausted: async () => "dead",
     });
     controller.abort();
 

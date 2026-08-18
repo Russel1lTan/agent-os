@@ -6,11 +6,13 @@ import {
 import { RuntimeError } from "@agent-os/model-runtime";
 
 import { describeTerminalError, type TerminalError } from "./redact.js";
+import type { ExhaustedDisposition } from "./exhaustion.js";
 
 export type WorkerIterationResult =
   | { status: "idle" }
   | { status: "executed"; queueItemId: string }
   | { status: "rescheduled"; queueItemId: string }
+  | { status: "acknowledged"; queueItemId: string }
   | { status: "dead"; queueItemId: string }
   | { status: "lease_lost"; queueItemId: string }
   | { status: "interrupted"; queueItemId: string };
@@ -21,7 +23,10 @@ export type WorkerIterationDependencies = {
   queue: QueueRepository;
   workerId: string;
   execute(item: QueueItem, signal: AbortSignal): Promise<void>;
-  onExhausted(item: QueueItem, error: SafeWorkerError): Promise<void>;
+  onExhausted(
+    item: QueueItem,
+    error: SafeWorkerError,
+  ): Promise<ExhaustedDisposition>;
   signal?: AbortSignal;
   now?: () => Date;
   leaseSeconds?: number;
@@ -217,7 +222,10 @@ export async function runRecoveryIteration(
       return { status: "rescheduled", queueItemId: item.id };
     }
 
-    await onExhausted(item, safeWorkerError(error));
+    const disposition = await onExhausted(item, safeWorkerError(error));
+    if (disposition === "handled") {
+      return { status: "acknowledged", queueItemId: item.id };
+    }
     await queue.dead(item.id, item.leaseToken);
     return { status: "dead", queueItemId: item.id };
   } finally {

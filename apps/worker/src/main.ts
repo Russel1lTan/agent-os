@@ -13,22 +13,19 @@ import {
   SupabaseQueueRepository,
   SupabaseRunAuditRepository,
   createPostgresExecutor,
-  type ExecutionFence,
-  type QueueItem,
   type SqlExecutor,
 } from "@agent-os/persistence";
 
 import {
   executeClaimedRun,
   type ExecuteRunDependencies,
-  type ExecuteRunStore,
 } from "./execute-run.js";
 import {
   runRecoveryIteration,
-  type SafeWorkerError,
   type WorkerIterationDependencies,
   type WorkerIterationResult,
 } from "./recovery.js";
+import { handleExhaustedRun } from "./exhaustion.js";
 import { describeTerminalError } from "./redact.js";
 import { SupabaseExecutionStore } from "./supabase-execution-store.js";
 
@@ -214,43 +211,6 @@ function safeLog(event: string, error: unknown): void {
   );
 }
 
-async function markExhaustedRunFailed(
-  store: ExecuteRunStore,
-  item: QueueItem,
-  error: SafeWorkerError,
-): Promise<void> {
-  const run = await store.findRun(item.runId);
-  if (run === null) {
-    throw new Error(`Exhausted run ${item.runId} was not found`);
-  }
-  if (["completed", "failed", "cancelled"].includes(run.state.status)) {
-    return;
-  }
-  if (
-    ![
-      "planning",
-      "ready",
-      "running",
-      "synthesizing",
-      "waiting_for_approval",
-    ].includes(run.state.status)
-  ) {
-    throw new Error(`Cannot fail exhausted run from ${run.state.status}`);
-  }
-  const fence: ExecutionFence = {
-    queueItemId: item.id,
-    leaseToken: item.leaseToken,
-  };
-  await store.transition(
-    fence,
-    item.runId,
-    run.state,
-    { type: "FAIL" },
-    "run_failed",
-  );
-  safeLog(`run_exhausted:${error.code}`, error);
-}
-
 export async function runProductionWorker(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<void> {
@@ -284,8 +244,17 @@ export async function runProductionWorker(
           maxAttempts: config.maxAttempts,
           signal: controller.signal,
           execute: (item, signal) => executeClaimedRun(execution, item, signal),
-          onExhausted: (item, error) =>
-            markExhaustedRunFailed(execution.store, item, error),
+          onExhausted: async (item, error) => {
+            const disposition = await handleExhaustedRun(
+              execution.store,
+              item,
+              error,
+            );
+            if (disposition === "dead") {
+              safeLog(`run_exhausted:${error.code}`, error);
+            }
+            return disposition;
+          },
         }),
       onError: (error) => safeLog("worker_iteration_failed", error),
     });

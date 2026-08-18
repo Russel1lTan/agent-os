@@ -100,7 +100,7 @@ describe("runWorkerIteration", () => {
       execute: async () => {
         throw new QueueLeaseLostError();
       },
-      onExhausted: async () => undefined,
+      onExhausted: async () => "dead",
       now: () => new Date("2026-08-17T01:00:00.000Z"),
     });
 
@@ -121,7 +121,7 @@ describe("runWorkerIteration", () => {
       execute: async () => {
         throw new RuntimeError("rate_limited");
       },
-      onExhausted: async () => undefined,
+      onExhausted: async () => "dead",
       now: () => new Date("2026-08-17T01:00:00.000Z"),
       retryDelayMs: 30_000,
     });
@@ -148,6 +148,7 @@ describe("runWorkerIteration", () => {
       },
       onExhausted: async (item, error) => {
         exhausted.push({ item, error });
+        return "dead";
       },
       now: () => new Date("2026-08-17T01:00:00.000Z"),
       maxAttempts: 3,
@@ -174,7 +175,7 @@ describe("runWorkerIteration", () => {
         execute: async () => {
           throw new RuntimeError(code);
         },
-        onExhausted: async () => undefined,
+        onExhausted: async () => "dead",
         now: () => new Date("2026-08-17T01:00:00.000Z"),
       });
 
