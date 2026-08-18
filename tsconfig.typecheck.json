@@ -3,7 +3,13 @@
   "compilerOptions": {
     "noEmit": true,
     "declaration": false,
-    "declarationMap": false
+    "declarationMap": false,
+    "baseUrl": ".",
+    "paths": {
+      "@agent-os/domain": ["packages/domain/src/index.ts"],
+      "@agent-os/model-runtime": ["packages/model-runtime/src/index.ts"],
+      "@agent-os/persistence": ["packages/persistence/src/index.ts"]
+    }
   },
   "include": ["packages/**/*.ts", "apps/worker/**/*.ts"]
 }

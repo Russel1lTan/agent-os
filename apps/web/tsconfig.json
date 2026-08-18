@@ -10,7 +10,10 @@
     "noEmit": true,
     "plugins": [{ "name": "next" }],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@agent-os/domain": ["../../packages/domain/src/index.ts"],
+      "@agent-os/model-runtime": ["../../packages/model-runtime/src/index.ts"],
+      "@agent-os/persistence": ["../../packages/persistence/src/index.ts"]
     }
   },
   "include": [

@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc -b",
     "start": "node dist/main.js",
-    "smoke": "node dist/main.js --smoke"
+    "smoke": "node --test tests/packaging-smoke.test.mjs"
   },
   "dependencies": {
     "@agent-os/domain": "0.1.0",
