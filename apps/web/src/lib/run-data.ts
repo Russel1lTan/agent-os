@@ -625,12 +625,8 @@ export async function completeDemoRun(
       run.finalOutput = output;
       touch();
     },
-    async getRequestedControl() {
+    async settleRequestedControl() {
       return null;
-    },
-    async pauseQueueItem() {
-      run.queueStatus = "completed";
-      touch();
     },
     async completeQueueItem() {
       run.queueStatus = "completed";
