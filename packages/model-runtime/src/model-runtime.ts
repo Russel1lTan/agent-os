@@ -8,6 +8,8 @@ export type ModelMessage = {
 export type GenerateRequest<T> = {
   purpose: "planning" | "execution" | "synthesis" | "repair";
   model: string;
+  temperature?: number;
+  maxOutputTokens?: number;
   messages: ModelMessage[];
   schema: ZodType<T>;
   signal?: AbortSignal;

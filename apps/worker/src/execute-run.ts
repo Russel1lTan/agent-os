@@ -10,7 +10,11 @@ import {
   type RunSnapshot,
   type RunState,
 } from "@agent-os/domain";
-import type { ModelAttempt, ModelRuntime } from "@agent-os/model-runtime";
+import type {
+  ModelAttempt,
+  ModelMessage,
+  ModelRuntime,
+} from "@agent-os/model-runtime";
 import type {
   ExecutionFence,
   MemoryRepository,
@@ -91,6 +95,40 @@ function agentFor(snapshot: Readonly<RunSnapshot>, agentId: string) {
     throw new Error(`Snapshot does not contain agent ${agentId}`);
   }
   return agent;
+}
+
+function instructionStack(
+  snapshot: Readonly<RunSnapshot>,
+  agentId: string,
+): ModelMessage[] {
+  const agent = agentFor(snapshot, agentId);
+  const skills = new Map(snapshot.skills.map((skill) => [skill.id, skill]));
+  return [
+    { role: "system", content: agent.systemPrompt },
+    ...agent.skillLinks
+      .toSorted((left, right) => left.position - right.position)
+      .map((link) => {
+        const skill = skills.get(link.skillId);
+        if (!skill) {
+          throw new Error(
+            `Snapshot does not contain linked skill ${link.skillId}`,
+          );
+        }
+        return {
+          role: "system" as const,
+          content: `Skill: ${skill.name}\n${skill.instructions}`,
+        };
+      }),
+  ];
+}
+
+function runtimeParameters(snapshot: Readonly<RunSnapshot>, agentId: string) {
+  const model = agentFor(snapshot, agentId).model;
+  return {
+    model: model.model,
+    temperature: model.temperature,
+    maxOutputTokens: model.maxOutputTokens,
+  };
 }
 
 function queryTerms(content: string): string[] {
@@ -357,10 +395,10 @@ export async function executeClaimedRun(
     });
     const planResult = await runtime.generate({
       purpose: "planning",
-      model: coordinator.model.model,
+      ...runtimeParameters(run.snapshot, coordinator.id),
       schema: CoordinatorPlanSchema,
       messages: [
-        { role: "system", content: coordinator.systemPrompt },
+        ...instructionStack(run.snapshot, coordinator.id),
         { role: "user", content: planningContext.content },
       ],
       onAttempt: (attempt) =>
@@ -425,10 +463,10 @@ export async function executeClaimedRun(
       });
       const result = await runtime.generate({
         purpose: "execution",
-        model: agent.model.model,
+        ...runtimeParameters(run.snapshot, agent.id),
         schema: AgentStepResultSchema,
         messages: [
-          { role: "system", content: agent.systemPrompt },
+          ...instructionStack(run.snapshot, agent.id),
           { role: "user", content: executionContext.content },
         ],
         onAttempt: (attempt) =>
@@ -468,10 +506,10 @@ export async function executeClaimedRun(
   });
   const synthesis = await runtime.generate({
     purpose: "synthesis",
-    model: coordinator.model.model,
+    ...runtimeParameters(run.snapshot, coordinator.id),
     schema: SynthesisResultSchema,
     messages: [
-      { role: "system", content: coordinator.systemPrompt },
+      ...instructionStack(run.snapshot, coordinator.id),
       { role: "user", content: synthesisContext.content },
     ],
     onAttempt: (attempt) =>

@@ -69,10 +69,42 @@ function responseName(purpose: GenerateRequest<unknown>["purpose"]): string {
   return `agent_os_${purpose}`;
 }
 
+function invalidRuntimeParameter(parameter: "temperature" | "maxOutputTokens") {
+  return Object.assign(new RuntimeError("invalid_request"), { parameter });
+}
+
+function validateRuntimeParameters(request: GenerateRequest<unknown>): void {
+  if (
+    request.temperature !== undefined
+    && (!Number.isFinite(request.temperature)
+      || request.temperature < 0
+      || request.temperature > 2)
+  ) {
+    throw invalidRuntimeParameter("temperature");
+  }
+  if (
+    request.maxOutputTokens !== undefined
+    && (!Number.isInteger(request.maxOutputTokens)
+      || request.maxOutputTokens <= 0)
+  ) {
+    throw invalidRuntimeParameter("maxOutputTokens");
+  }
+}
+
+function supportsTemperature(model: string): boolean {
+  const normalized = model.toLocaleLowerCase();
+  return !(
+    /^o(?:1|3|4)(?:-|$)/u.test(normalized)
+    || /^gpt-5(?:$|-(?:mini|nano)(?:$|-\d{4}-\d{2}-\d{2}$)|-\d{4}-\d{2}-\d{2}$)/u.test(normalized)
+    || normalized.endsWith("-pro")
+  );
+}
+
 export class OpenAIRuntime implements ModelRuntime {
   constructor(private readonly client: OpenAIResponsesClient) {}
 
   async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+    validateRuntimeParameters(request);
     let usage = emptyUsage();
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -89,6 +121,13 @@ export class OpenAIRuntime implements ModelRuntime {
         response = await this.client.create(
           {
             model: request.model,
+            ...(request.maxOutputTokens === undefined
+              ? {}
+              : { max_output_tokens: request.maxOutputTokens }),
+            ...(request.temperature === undefined
+              || !supportsTemperature(request.model)
+              ? {}
+              : { temperature: request.temperature }),
             input: [...request.messages, ...repairMessage],
             text: {
               format: zodTextFormat(

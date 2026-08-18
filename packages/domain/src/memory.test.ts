@@ -84,7 +84,7 @@ describe("selectMemories", () => {
     ]);
     expect(result.usedTokens).toBe(80);
     expect(result.usedTokens).toBeLessThanOrEqual(150);
-    expect(result.candidateCount).toBe(2);
+    expect(result.candidateCount).toBe(4);
     expect(result.rejected).toEqual(
       expect.arrayContaining([
         {

@@ -6,6 +6,7 @@ import {
   type MemoryItem,
   type RunAction,
   type RunState,
+  type Skill,
   type Team,
 } from "@agent-os/domain";
 import type { GenerateRequest, GenerateResult, ModelRuntime } from "@agent-os/model-runtime";
@@ -22,6 +23,8 @@ const COORDINATOR_ID = "20000000-0000-4000-8000-000000000001";
 const RESEARCHER_ID = "20000000-0000-4000-8000-000000000002";
 const TEAM_ID = "30000000-0000-4000-8000-000000000001";
 const RUN_ID = "60000000-0000-4000-8000-000000000001";
+const FIRST_SKILL_ID = "40000000-0000-4000-8000-000000000001";
+const SECOND_SKILL_ID = "40000000-0000-4000-8000-000000000002";
 
 function agent(id: string, name: string): Agent {
   return {
@@ -33,7 +36,12 @@ function agent(id: string, name: string): Agent {
     systemPrompt: `Act as ${name}.`,
     model: { provider: "openai", model: "gpt-5", temperature: 0.2, maxOutputTokens: 2_000 },
     memoryPolicy: { allowedScopes: ["global", "agent", "team"], budgetPercent: 15 },
-    skillLinks: [],
+    skillLinks: id === COORDINATOR_ID
+      ? [
+          { skillId: SECOND_SKILL_ID, position: 1 },
+          { skillId: FIRST_SKILL_ID, position: 0 },
+        ]
+      : [{ skillId: SECOND_SKILL_ID, position: 0 }],
     version: 1,
     archivedAt: null,
   };
@@ -41,6 +49,28 @@ function agent(id: string, name: string): Agent {
 
 function executionRecord(): RunExecutionRecord {
   const agents = [agent(COORDINATOR_ID, "Coordinator"), agent(RESEARCHER_ID, "Researcher")];
+  const skills: Skill[] = [
+    {
+      id: FIRST_SKILL_ID,
+      ownerId: OWNER_ID,
+      name: "Evidence first",
+      description: "Use primary evidence",
+      instructions: "Prefer primary sources.",
+      tags: ["research"],
+      version: 1,
+      archivedAt: null,
+    },
+    {
+      id: SECOND_SKILL_ID,
+      ownerId: OWNER_ID,
+      name: "Concise writing",
+      description: "Write concisely",
+      instructions: "State the conclusion first.",
+      tags: ["writing"],
+      version: 1,
+      archivedAt: null,
+    },
+  ];
   const team: Team = {
     id: TEAM_ID, ownerId: OWNER_ID, name: "Research Team", description: "Researches evidence", instructions: "Work sequentially.", coordinatorAgentId: COORDINATOR_ID, memoryBudgetPercent: 15,
     members: [
@@ -50,7 +80,7 @@ function executionRecord(): RunExecutionRecord {
   };
   return {
     id: RUN_ID, ownerId: OWNER_ID, goal: "Explain the evidence", state: { status: "queued", version: 0 }, inputTokenBudget: 1_000, memoryBudgetPercent: 20,
-    snapshot: createRunSnapshot({ team, agents, skills: [] }),
+    snapshot: createRunSnapshot({ team, agents, skills }),
   };
 }
 
@@ -120,6 +150,29 @@ class RepairingRuntime extends RecordingRuntime {
 const queueItem: QueueItem = { id: "70000000-0000-4000-8000-000000000001", ownerId: OWNER_ID, runId: RUN_ID, stepId: null, idempotencyKey: `run:${RUN_ID}:execute`, attemptCount: 1, leaseOwner: "worker-a", leaseToken: "90000000-0000-4000-8000-000000000001", executionId: "a0000000-0000-4000-8000-000000000001", leaseExpiresAt: "2026-08-17T01:00:00.000Z", payload: {} };
 
 describe("memory execution context", () => {
+  it("uses each role's immutable ordered skill stack and model settings", async () => {
+    const runtime = new RecordingRuntime();
+    const record = executionRecord();
+
+    await executeClaimedRun({ runtime, store: new InMemoryStore(record), memory: { listCandidates: async () => [], save: async (item) => item }, audits: new InMemoryAudits() }, queueItem);
+
+    expect(runtime.requests[0]).toMatchObject({
+      model: "gpt-5",
+      temperature: 0.2,
+      maxOutputTokens: 2_000,
+      messages: [
+        { role: "system", content: "Act as Coordinator." },
+        { role: "system", content: "Skill: Evidence first\nPrefer primary sources." },
+        { role: "system", content: "Skill: Concise writing\nState the conclusion first." },
+        { role: "user" },
+      ],
+    });
+    expect(runtime.requests[1]?.messages.slice(0, 2)).toEqual([
+      { role: "system", content: "Act as Researcher." },
+      { role: "system", content: "Skill: Concise writing\nState the conclusion first." },
+    ]);
+  });
+
   it("retrieves only allowed memory within the strict 15 percent budget and audits every model request", async () => {
     const runtime = new RecordingRuntime();
     const store = new InMemoryStore(executionRecord());
@@ -139,7 +192,7 @@ describe("memory execution context", () => {
     expect(audits.retrievalLogs.every((log) => Number(log.memoryTokens) <= 150)).toBe(true);
     expect(audits.retrievalLogs.every((log) => Number(log.taskTokens) > 0 && Array.isArray(log.queryTerms) && Array.isArray(log.selectedMemoryIds))).toBe(true);
     expect(audits.retrievalLogs[0]).toMatchObject({ candidateCount: 5, selectedMemoryIds: ["80000000-0000-4000-8000-000000000001", "80000000-0000-4000-8000-000000000002"], rejectionReasons: expect.arrayContaining([{ id: "80000000-0000-4000-8000-000000000004", reason: "scope_mismatch" }, { id: "80000000-0000-4000-8000-000000000005", reason: "irrelevant" }]) });
-    expect(runtime.requests[2]!.messages[1]!.content).toMatch(/Team instructions:[\s\S]*Prior outputs:[\s\S]*Selected memory:[\s\S]*Goal:/);
+    expect(runtime.requests[2]!.messages.at(-1)!.content).toMatch(/Team instructions:[\s\S]*Prior outputs:[\s\S]*Selected memory:[\s\S]*Goal:/);
   });
 
   it("does not inject irrelevant memory but still persists a zero-selection audit", async () => {
@@ -151,7 +204,7 @@ describe("memory execution context", () => {
     await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => [irrelevant], save: async (item) => item }, audits }, queueItem);
 
     expect(audits.retrievalLogs[0]).toMatchObject({ candidateCount: 1, selectedMemoryIds: [], memoryTokens: 0, rejectionReasons: [{ id: irrelevant.id, reason: "irrelevant" }] });
-    expect(runtime.requests[0]!.messages[1]!.content).not.toContain("Selected memory:");
+    expect(runtime.requests[0]!.messages.at(-1)!.content).not.toContain("Selected memory:");
   });
 
   it("writes one retrieval and usage audit per provider attempt while reusing the selected context for repair", async () => {
@@ -181,7 +234,7 @@ describe("memory execution context", () => {
     await executeClaimedRun({ runtime, store, memory: { listCandidates: async () => [enormous], save: async (item) => item }, audits }, queueItem);
 
     expect(audits.retrievalLogs[0]).toMatchObject({ candidateCount: 1, selectedMemoryIds: [], rejectionReasons: [{ id: enormous.id, reason: "budget_exceeded" }] });
-    expect(runtime.requests[0]!.messages[1]!.content).not.toContain("Selected memory:");
+    expect(runtime.requests[0]!.messages.at(-1)!.content).not.toContain("Selected memory:");
   });
 
   it("persists the retrieval and zero-usage row when the provider attempt fails", async () => {

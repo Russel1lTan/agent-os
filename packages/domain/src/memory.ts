@@ -167,7 +167,7 @@ export function selectMemories(
   return {
     selected,
     rejected,
-    candidateCount: scoped.length,
+    candidateCount: items.length,
     budgetTokens,
     usedTokens,
   };

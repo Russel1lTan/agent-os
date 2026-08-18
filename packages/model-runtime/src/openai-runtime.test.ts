@@ -112,6 +112,66 @@ describe("OpenAIRuntime", () => {
     });
   });
 
+  it("maps validated sampling and output limits for a temperature-capable model", async () => {
+    const client = new ScriptedClient([
+      response(JSON.stringify({ answer: "Bounded" })),
+    ]);
+
+    await new OpenAIRuntime(client).generate({
+      purpose: "execution",
+      model: "gpt-4.1",
+      temperature: 0.35,
+      maxOutputTokens: 777,
+      messages: [],
+      schema: ResultSchema,
+    });
+
+    expect(client.requests[0]?.body).toMatchObject({
+      temperature: 0.35,
+      max_output_tokens: 777,
+    });
+  });
+
+  it("omits unsupported temperature while preserving the output limit for a reasoning model", async () => {
+    const client = new ScriptedClient([
+      response(JSON.stringify({ answer: "Bounded" })),
+    ]);
+
+    await new OpenAIRuntime(client).generate({
+      purpose: "execution",
+      model: "gpt-5",
+      temperature: 0.35,
+      maxOutputTokens: 888,
+      messages: [],
+      schema: ResultSchema,
+    });
+
+    expect(client.requests[0]?.body).toMatchObject({
+      max_output_tokens: 888,
+    });
+    expect(client.requests[0]?.body).not.toHaveProperty("temperature");
+  });
+
+  it.each([
+    [{ temperature: -0.1 }, "temperature"],
+    [{ temperature: 2.1 }, "temperature"],
+    [{ maxOutputTokens: 0 }, "maxOutputTokens"],
+    [{ maxOutputTokens: 1.5 }, "maxOutputTokens"],
+  ] as const)("rejects invalid runtime parameter %s before contacting OpenAI", async (parameters, field) => {
+    const client = new ScriptedClient([]);
+
+    const error = await new OpenAIRuntime(client).generate({
+      purpose: "execution",
+      model: "gpt-4.1",
+      ...parameters,
+      messages: [],
+      schema: ResultSchema,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({ code: "invalid_request", parameter: field });
+    expect(client.requests).toHaveLength(0);
+  });
+
   it("propagates the caller abort signal to the SDK request", async () => {
     const controller = new AbortController();
     const client = new ScriptedClient([
