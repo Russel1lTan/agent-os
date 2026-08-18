@@ -11,7 +11,11 @@ import {
   type SqlExecutor,
 } from "@agent-os/persistence";
 
-import type { ExecuteRunStore, RunExecutionRecord } from "./execute-run.js";
+import type {
+  ExecuteRunStore,
+  RunExecutionRecord,
+  RunFailureDetails,
+} from "./execute-run.js";
 
 type ExecutionRunRow = {
   id: string;
@@ -120,6 +124,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     state: RunState,
     action: RunAction,
     eventType: string,
+    failure?: RunFailureDetails,
   ): Promise<RunState> {
     const next = transitionRun(state, action);
     let rows: readonly TransitionRow[];
@@ -130,7 +135,11 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
           ...fenceParameters(fence),
           state.version,
           next.status,
-          { type: eventType, action: action.type },
+          {
+            type: eventType,
+            action: action.type,
+            ...(failure === undefined ? {} : { error: failure }),
+          },
         ],
       );
     } catch (error) {

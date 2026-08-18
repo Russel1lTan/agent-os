@@ -13,7 +13,7 @@ type ExhaustionStore = Pick<
 export async function handleExhaustedRun(
   store: ExhaustionStore,
   item: QueueItem,
-  _error: SafeWorkerError,
+  error: SafeWorkerError,
 ): Promise<ExhaustedDisposition> {
   const run = await store.findRun(item.runId);
   if (run === null) {
@@ -47,6 +47,11 @@ export async function handleExhaustedRun(
     run.state,
     { type: "FAIL" },
     "run_failed",
+    {
+      code: error.code,
+      userSummary: error.userSummary,
+      diagnostic: error.diagnostic,
+    },
   );
   return "dead";
 }

@@ -40,6 +40,12 @@ export type RunExecutionRecord = {
 export type RetrievalAudit = RetrievalLog;
 export type UsageAudit = UsageRecord;
 
+export type RunFailureDetails = Readonly<{
+  code: string;
+  userSummary: string;
+  diagnostic: string;
+}>;
+
 export interface ExecuteRunStore {
   findRun(runId: string): Promise<RunExecutionRecord | null>;
   isIdempotencyComplete(key: string): Promise<boolean>;
@@ -53,6 +59,7 @@ export interface ExecuteRunStore {
     state: RunState,
     action: RunAction,
     eventType: string,
+    failure?: RunFailureDetails,
   ): Promise<RunState>;
   savePlan(fence: ExecutionFence, runId: string, plan: unknown): Promise<void>;
   startStep(

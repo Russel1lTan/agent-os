@@ -196,6 +196,12 @@ describe("recovery", () => {
 
   it("leaves terminal work reclaimable when acknowledgement fails transiently", async () => {
     const failingQueue = new ReclaimingQueue();
+    const reclaimedItem = {
+      ...QUEUE_ITEM,
+      leaseToken: "90000000-0000-4000-8000-000000000011",
+      executionId: "a0000000-0000-4000-8000-000000000011",
+    };
+    const reclaimedFences: Array<{ id: string; leaseToken: string }> = [];
 
     await expect(
       runRecoveryIteration({
@@ -211,7 +217,7 @@ describe("recovery", () => {
     ).rejects.toThrow("temporary acknowledgement failure");
     expect(failingQueue.deadItems).toEqual([]);
 
-    const reclaimedQueue = new ReclaimingQueue();
+    const reclaimedQueue = new ReclaimingQueue(reclaimedItem);
     await expect(
       runRecoveryIteration({
         queue: reclaimedQueue,
@@ -219,9 +225,15 @@ describe("recovery", () => {
         execute: async () => {
           throw new RuntimeError("authentication");
         },
-        onExhausted: async () => "handled",
+        onExhausted: async (item) => {
+          reclaimedFences.push({ id: item.id, leaseToken: item.leaseToken });
+          return "handled";
+        },
       }),
     ).resolves.toEqual({ status: "acknowledged", queueItemId: QUEUE_ITEM.id });
+    expect(reclaimedFences).toEqual([
+      { id: reclaimedItem.id, leaseToken: reclaimedItem.leaseToken },
+    ]);
     expect(reclaimedQueue.deadItems).toEqual([]);
   });
 });
@@ -317,12 +329,17 @@ describe("lease heartbeat", () => {
     };
     const queue = new ReclaimingQueue(claimed);
     let renewalAborted = false;
+    let settleRenewal!: () => void;
+    const renewalSettlement = new Promise<void>((resolve) => {
+      settleRenewal = resolve;
+    });
     queue.renew = async (_id, _token, _seconds, signal) =>
       await new Promise<never>((_resolve, reject) => {
         signal?.addEventListener(
           "abort",
-          () => {
+          async () => {
             renewalAborted = true;
+            await renewalSettlement;
             reject(signal.reason);
           },
           { once: true },
@@ -341,13 +358,20 @@ describe("lease heartbeat", () => {
         }),
       onExhausted: async () => "dead",
     });
+    let iterationSettled = false;
+    void resultPromise.finally(() => {
+      iterationSettled = true;
+    });
     await vi.advanceTimersByTimeAsync(25_000);
 
+    expect(renewalAborted).toBe(true);
+    expect(iterationSettled).toBe(false);
+    settleRenewal();
     await expect(resultPromise).resolves.toEqual({
       status: "lease_lost",
       queueItemId: claimed.id,
     });
-    expect(renewalAborted).toBe(true);
+    expect(iterationSettled).toBe(true);
     expect(queue.completed).toEqual([]);
     expect(queue.deadItems).toEqual([]);
   });

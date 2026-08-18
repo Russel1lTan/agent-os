@@ -6,18 +6,18 @@ import type {
   GenerateResult,
   ModelRuntime,
 } from "@agent-os/model-runtime";
+import { SupabaseQueueRepository, type QueueItem } from "@agent-os/persistence";
 import {
   createPostgresExecutor,
   type CloseableSqlExecutor,
-  type QueueItem,
-} from "@agent-os/persistence";
+} from "../../../packages/persistence/src/supabase/sql-executor.js";
 
 import { executeClaimedRun } from "./execute-run.js";
 import { SupabaseExecutionStore } from "./supabase-execution-store.js";
 
 const DATABASE_URL = process.env.AGENT_OS_TEST_DATABASE_URL;
 const OWNER_ID = "10000000-0000-4000-8000-000000000100";
-const AGENT_ID = "20000000-0000-4000-8000-000000000399";
+const AGENT_ID = "20000000-0000-4000-8000-000000000100";
 const TEAM_ID = "30000000-0000-4000-8000-000000000100";
 const TASK_ID = "50000000-0000-4000-8000-000000000399";
 const RUN_ID = "60000000-0000-4000-8000-000000000399";
@@ -93,7 +93,7 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     beforeAll(async () => {
       workerExecutor = createPostgresExecutor(DATABASE_URL!);
-      controlExecutor = createPostgresExecutor(DATABASE_URL!);
+      controlExecutor = createPostgresExecutor(DATABASE_URL!, 1);
       await removeFixture(workerExecutor);
       await workerExecutor.query(
         "insert into public.tasks (id, owner_id, team_id, goal) values ($1, $2, $3, $4)",
@@ -151,24 +151,63 @@ describe.skipIf(DATABASE_URL === undefined)(
       const release = new Promise<void>((resolve) => {
         releaseModel = resolve;
       });
+      let planningRequests = 0;
+      let synthesisRequests = 0;
+      const executionObjectives: string[] = [];
       const runtime: ModelRuntime = {
         async generate<T>(
           request: GenerateRequest<T>,
         ): Promise<GenerateResult<T>> {
-          markStarted();
-          await release;
+          if (request.purpose === "planning") {
+            planningRequests += 1;
+            return {
+              value: request.schema.parse({
+                steps: [
+                  {
+                    id: "research",
+                    agentId: AGENT_ID,
+                    objective: "Research",
+                    completionCriteria: "Return evidence",
+                    dependsOn: [],
+                  },
+                  {
+                    id: "review",
+                    agentId: AGENT_ID,
+                    objective: "Review",
+                    completionCriteria: "Review evidence",
+                    dependsOn: ["research"],
+                  },
+                ],
+              }),
+              usage: {
+                inputTokens: 0,
+                cachedInputTokens: 0,
+                outputTokens: 0,
+              },
+            };
+          }
+          if (request.purpose === "execution") {
+            const objective = request.messages.at(-1)?.content ?? "";
+            const label = objective.includes("Objective: Review")
+              ? "Review"
+              : "Research";
+            executionObjectives.push(label);
+            if (label === "Review" && executionObjectives.length === 2) {
+              markStarted();
+              await release;
+            }
+            return {
+              value: request.schema.parse({ output: `${label} output` }),
+              usage: {
+                inputTokens: 0,
+                cachedInputTokens: 0,
+                outputTokens: 0,
+              },
+            };
+          }
+          synthesisRequests += 1;
           return {
-            value: request.schema.parse({
-              steps: [
-                {
-                  id: "research",
-                  agentId: AGENT_ID,
-                  objective: "Research",
-                  completionCriteria: "Return evidence",
-                  dependsOn: [],
-                },
-              ],
-            }),
+            value: request.schema.parse({ output: "Final answer" }),
             usage: {
               inputTokens: 0,
               cachedInputTokens: 0,
@@ -177,6 +216,11 @@ describe.skipIf(DATABASE_URL === undefined)(
           };
         },
       };
+      const memory = {
+        listCandidates: async () => [],
+        save: async <T>(item: T) => item,
+      };
+      const audits = { saveAttemptAudit: async () => undefined };
       const queueItem: QueueItem = {
         id: QUEUE_ID,
         ownerId: OWNER_ID,
@@ -237,11 +281,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         {
           runtime,
           store,
-          memory: {
-            listCandidates: async () => [],
-            save: async (item) => item,
-          },
-          audits: { saveAttemptAudit: async () => undefined },
+          memory,
+          audits,
         },
         queueItem,
       );
@@ -249,7 +290,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       await controlExecutor.query(
         `update public.runs
          set status = 'pause_requested', version = version + 1, updated_at = now()
-         where id = $1 and status = 'planning'`,
+         where id = $1 and status = 'running'`,
         [RUN_ID],
       );
       await workerExecutor.query(`
@@ -289,11 +330,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         {
           runtime,
           store,
-          memory: {
-            listCandidates: async () => [],
-            save: async (item) => item,
-          },
-          audits: { saveAttemptAudit: async () => undefined },
+          memory,
+          audits,
         },
         queueItem,
       );
@@ -307,6 +345,90 @@ describe.skipIf(DATABASE_URL === undefined)(
         leaseExpiresAt: null,
       });
       await expect(countRunPausedEvents()).resolves.toBe(1);
+      expect(planningRequests).toBe(1);
+      expect(executionObjectives).toEqual(["Research", "Review"]);
+
+      const pausedRun = (
+        await workerExecutor.query<{ version: number }>(
+          "select version from public.runs where id = $1",
+          [RUN_ID],
+        )
+      )[0];
+      await controlExecutor.query(
+        "select set_config('request.jwt.claim.sub', $1, false)",
+        [OWNER_ID],
+      );
+      await controlExecutor.query("set role authenticated");
+      try {
+        const resumed = await controlExecutor.query<{
+          status: string;
+          version: number;
+        }>("select result.* from public.control_run($1, $2, 'resume') result", [
+          RUN_ID,
+          pausedRun?.version,
+        ]);
+        expect(resumed[0]?.status).toBe("ready");
+      } finally {
+        await controlExecutor.query("reset role");
+      }
+
+      const resumedQueueItem = await new SupabaseQueueRepository(
+        workerExecutor,
+      ).claim("resume-worker", 60);
+      expect(resumedQueueItem).not.toBeNull();
+      await executeClaimedRun(
+        { runtime, store, memory, audits },
+        resumedQueueItem!,
+      );
+
+      await expect(readRunStatus()).resolves.toBe("completed");
+      expect(planningRequests).toBe(1);
+      expect(executionObjectives).toEqual(["Research", "Review", "Review"]);
+      expect(synthesisRequests).toBe(1);
+    });
+
+    it("settles a real cancelled database query without leaking its pool", async () => {
+      const cancellationExecutor = createPostgresExecutor(DATABASE_URL!, 1);
+      const controller = new AbortController();
+      const pending = cancellationExecutor.query(
+        "select pg_sleep(30) /* agent_os_cancel_probe */",
+        [],
+        { signal: controller.signal },
+      );
+      const initialOutcome = await Promise.race([
+        pending.then(
+          () => "resolved" as const,
+          () => "rejected" as const,
+        ),
+        new Promise<"pending">((resolve) =>
+          setTimeout(() => resolve("pending"), 25),
+        ),
+      ]);
+      expect(initialOutcome).toBe("pending");
+
+      controller.abort(new Error("renewal cancelled"));
+
+      try {
+        const outcome = await Promise.race([
+          pending.then(
+            () => "resolved" as const,
+            () => "rejected" as const,
+          ),
+          new Promise<"timed_out">((resolve) =>
+            setTimeout(() => resolve("timed_out"), 2_500),
+          ),
+        ]);
+        expect(outcome).toBe("rejected");
+      } finally {
+        await cancellationExecutor.close();
+      }
+      const activeProbeQueries = await workerExecutor.query<{ count: string }>(
+        `select count(*)::text as count
+         from pg_stat_activity
+         where query like concat('%', 'agent_os_cancel', '_probe%')
+           and state <> 'idle'`,
+      );
+      expect(activeProbeQueries[0]?.count).toBe("0");
     });
   },
 );

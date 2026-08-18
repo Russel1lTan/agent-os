@@ -169,6 +169,36 @@ describe("SupabaseExecutionStore", () => {
     ).rejects.toBeInstanceOf(QueueLeaseLostError);
   });
 
+  it("persists safe terminal failure diagnostics in the fenced transition event", async () => {
+    const executor = new ScriptedExecutor([
+      [{ id: RUN_ID, status: "failed", version: 5 }],
+    ]);
+    const store = new SupabaseExecutionStore(executor);
+
+    await store.transition(
+      FENCE,
+      RUN_ID,
+      { status: "running", version: 4 },
+      { type: "FAIL" },
+      "run_failed",
+      {
+        code: "authentication",
+        userSummary: "The model credentials were rejected.",
+        diagnostic: "OpenAI runtime error: authentication ([REDACTED])",
+      },
+    );
+
+    expect(executor.statements[0]?.parameters[4]).toEqual({
+      type: "run_failed",
+      action: "FAIL",
+      error: {
+        code: "authentication",
+        userSummary: "The model credentials were rejected.",
+        diagnostic: "OpenAI runtime error: authentication ([REDACTED])",
+      },
+    });
+  });
+
   it("translates a control race into a typed run-version conflict", async () => {
     const databaseError = Object.assign(new Error("run version mismatch"), {
       code: "40001",

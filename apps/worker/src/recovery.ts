@@ -125,6 +125,7 @@ export async function runRecoveryIteration(
   const renewalController = new AbortController();
   let renewalTimer: ReturnType<typeof setTimeout> | undefined;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let renewalTask: Promise<void> | undefined;
   let stopped = false;
   let stopExecution!: (error: Error) => void;
   const stoppedExecution = new Promise<never>((_resolve, reject) => {
@@ -157,22 +158,31 @@ export async function runRecoveryIteration(
   const scheduleRenewal = () => {
     if (stopped) return;
     const cadenceMs = Math.max(1, Math.floor((leaseSeconds * 1_000) / 3));
-    renewalTimer = setTimeout(async () => {
+    renewalTimer = setTimeout(() => {
       if (stopped) return;
-      try {
-        const renewed = await queue.renew(
-          item.id,
-          item.leaseToken,
-          leaseSeconds,
-          renewalController.signal,
-        );
-        if (stopped) return;
-        scheduleDeadline(renewed.remainingMs);
-        scheduleRenewal();
-      } catch {
-        abortExecution(new QueueLeaseLostError());
-      }
+      renewalTask = (async () => {
+        try {
+          const renewed = await queue.renew(
+            item.id,
+            item.leaseToken,
+            leaseSeconds,
+            renewalController.signal,
+          );
+          if (stopped) return;
+          scheduleDeadline(renewed.remainingMs);
+          scheduleRenewal();
+        } catch {
+          abortExecution(new QueueLeaseLostError());
+        }
+      })();
     }, cadenceMs);
+  };
+
+  const stopLeaseMaintenance = async () => {
+    stopped = true;
+    clearLeaseTimers();
+    if (!renewalController.signal.aborted) renewalController.abort();
+    await renewalTask;
   };
 
   const onInterrupted = () => abortExecution(new WorkerInterruptedError());
@@ -193,14 +203,10 @@ export async function runRecoveryIteration(
       execute(item, executionController.signal),
     );
     await Promise.race([execution, stoppedExecution]);
-    stopped = true;
-    clearLeaseTimers();
-    renewalController.abort();
+    await stopLeaseMaintenance();
     return { status: "executed", queueItemId: item.id };
   } catch (caught) {
-    stopped = true;
-    clearLeaseTimers();
-    renewalController.abort();
+    await stopLeaseMaintenance();
     if (caught instanceof WorkerInterruptedError) {
       return { status: "interrupted", queueItemId: item.id };
     }

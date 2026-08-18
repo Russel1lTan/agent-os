@@ -40,10 +40,12 @@ type ExhaustionStore = Pick<
 class TerminalRunStore implements ExhaustionStore {
   readonly acknowledgedStatuses: Array<"completed" | "failed" | "cancelled"> =
     [];
+  readonly acknowledgementFences: ExecutionFence[] = [];
   readonly transitions: Array<{
     fence: ExecutionFence;
     action: RunAction;
     eventType: string;
+    error: Pick<SafeWorkerError, "code" | "userSummary" | "diagnostic">;
   }> = [];
 
   constructor(
@@ -61,8 +63,18 @@ class TerminalRunStore implements ExhaustionStore {
     state: RunState,
     action: RunAction,
     eventType: string,
+    error?: Pick<SafeWorkerError, "code" | "userSummary" | "diagnostic">,
   ): Promise<RunState> {
-    this.transitions.push({ fence, action, eventType });
+    this.transitions.push({
+      fence,
+      action,
+      eventType,
+      error: error ?? {
+        code: "worker_failure",
+        userSummary: "missing",
+        diagnostic: "missing",
+      },
+    });
     return {
       status: action.type === "FAIL" ? "failed" : state.status,
       version: state.version + 1,
@@ -70,12 +82,13 @@ class TerminalRunStore implements ExhaustionStore {
   }
 
   async acknowledgeTerminalQueueItem(
-    _fence: ExecutionFence,
+    fence: ExecutionFence,
     status: "completed" | "failed" | "cancelled",
   ): Promise<void> {
     if (this.acknowledgementError !== undefined) {
       throw this.acknowledgementError;
     }
+    this.acknowledgementFences.push(fence);
     this.acknowledgedStatuses.push(status);
   }
 }
@@ -100,6 +113,12 @@ describe("handleExhaustedRun", () => {
       "handled",
     );
     expect(terminalStore.acknowledgedStatuses).toEqual(["completed"]);
+    expect(terminalStore.acknowledgementFences).toEqual([
+      {
+        queueItemId: QUEUE_ITEM.id,
+        leaseToken: QUEUE_ITEM.leaseToken,
+      },
+    ]);
     expect(terminalStore.transitions).toEqual([]);
   });
 
@@ -114,6 +133,11 @@ describe("handleExhaustedRun", () => {
         fence: {
           queueItemId: QUEUE_ITEM.id,
           leaseToken: QUEUE_ITEM.leaseToken,
+        },
+        error: {
+          code: "worker_failure",
+          userSummary: "The run could not be completed.",
+          diagnostic: "safe failure",
         },
         action: { type: "FAIL" },
         eventType: "run_failed",

@@ -14,6 +14,8 @@ export interface CloseableSqlExecutor extends SqlExecutor {
   close(): Promise<void>;
 }
 
+const CANCELLATION_SETTLEMENT_GRACE_MS = 1_000;
+
 export function createPostgresExecutor(
   connectionString: string,
   maxConnections = 5,
@@ -34,12 +36,37 @@ export function createPostgresExecutor(
       const pending = sql.unsafe<T[]>(text, [
         ...parameters,
       ] as postgres.ParameterOrJSON<never>[]);
-      const onAbort = () => pending.cancel();
+      let cancellationCleanup: Promise<void> | undefined;
+      let rejectAborted!: (reason: unknown) => void;
+      const aborted = new Promise<never>((_resolve, reject) => {
+        rejectAborted = reject;
+      });
+      const onAbort = () => {
+        pending.cancel();
+        rejectAborted(
+          options.signal?.reason ?? new Error("SQL query was aborted"),
+        );
+        cancellationCleanup = new Promise<void>((resolveCleanup) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            resolveCleanup();
+          };
+          const timeout = setTimeout(() => {
+            void sql.end({ timeout: 0 }).catch(() => undefined);
+            finish();
+          }, CANCELLATION_SETTLEMENT_GRACE_MS);
+          void pending.then(finish, finish);
+        });
+      };
       options.signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        return await pending;
+        return await Promise.race([pending, aborted]);
       } finally {
         options.signal?.removeEventListener("abort", onAbort);
+        await cancellationCleanup;
       }
     },
     async close(): Promise<void> {
