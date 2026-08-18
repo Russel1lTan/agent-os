@@ -84,15 +84,11 @@ function validateRuntimeParameters(request: GenerateRequest<unknown>): void {
   }
 }
 
+const TEMPERATURE_CAPABLE_MODEL =
+  /^(?:gpt-4\.1(?:-(?:mini|nano))?|gpt-4o(?:-mini)?)(?:-\d{4}-\d{2}-\d{2})?$/u;
+
 function supportsTemperature(model: string): boolean {
-  const normalized = model.toLocaleLowerCase();
-  return !(
-    /^o(?:1|3|4)(?:-|$)/u.test(normalized) ||
-    /^gpt-5(?:$|-(?:mini|nano)(?:$|-\d{4}-\d{2}-\d{2}$)|-\d{4}-\d{2}-\d{2}$)/u.test(
-      normalized,
-    ) ||
-    normalized.endsWith("-pro")
-  );
+  return TEMPERATURE_CAPABLE_MODEL.test(model.toLocaleLowerCase());
 }
 
 export class OpenAIRuntime implements ModelRuntime {
