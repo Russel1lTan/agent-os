@@ -1,4 +1,4 @@
-import type { QueueItem, QueueRepository } from "../ports.js";
+import type { LeaseWindow, QueueItem, QueueRepository } from "../ports.js";
 import { translateQueueLeaseError } from "./lease-error.js";
 import type { SqlExecutor } from "./sql-executor.js";
 
@@ -15,8 +15,35 @@ type QueueRow = {
   lease_token: string | null;
   execution_id: string | null;
   lease_expires_at: string | Date | null;
+  lease_remaining_ms: number | null;
   payload: Record<string, unknown>;
 };
+
+type LeaseWindowRow = Readonly<{
+  lease_expires_at: string | Date | null;
+  lease_remaining_ms: number | null;
+}>;
+
+function mapLeaseWindow(row: LeaseWindowRow): LeaseWindow {
+  const { lease_expires_at: leaseExpiresAt, lease_remaining_ms: remainingMs } =
+    row;
+  if (
+    leaseExpiresAt === null ||
+    remainingMs === null ||
+    !Number.isFinite(remainingMs) ||
+    remainingMs < 0
+  ) {
+    throw new Error("Lease window returned invalid database response");
+  }
+
+  return {
+    expiresAt:
+      leaseExpiresAt instanceof Date
+        ? leaseExpiresAt.toISOString()
+        : leaseExpiresAt,
+    remainingMs,
+  };
+}
 
 function mapClaimedRow(row: QueueRow): QueueItem {
   if (
@@ -28,6 +55,8 @@ function mapClaimedRow(row: QueueRow): QueueItem {
     throw new Error(`Claimed queue item ${row.id} is missing lease metadata`);
   }
 
+  const leaseWindow = mapLeaseWindow(row);
+
   return {
     id: row.id,
     ownerId: row.owner_id,
@@ -38,10 +67,8 @@ function mapClaimedRow(row: QueueRow): QueueItem {
     leaseOwner: row.lease_owner,
     leaseToken: row.lease_token,
     executionId: row.execution_id,
-    leaseExpiresAt:
-      row.lease_expires_at instanceof Date
-        ? row.lease_expires_at.toISOString()
-        : row.lease_expires_at,
+    leaseExpiresAt: leaseWindow.expiresAt,
+    leaseRemainingMs: leaseWindow.remainingMs,
     payload: row.payload,
   };
 }
@@ -54,7 +81,13 @@ export class SupabaseQueueRepository implements QueueRepository {
     leaseSeconds: number,
   ): Promise<QueueItem | null> {
     const rows = await this.executor.query<QueueRow>(
-      "select * from private.claim_queue_item($1, $2)",
+      `select
+  claimed.*,
+  greatest(
+    0,
+    floor(extract(epoch from (claimed.lease_expires_at - clock_timestamp())) * 1000)
+  )::integer as lease_remaining_ms
+from private.claim_queue_item($1, $2) claimed`,
       [workerId, leaseSeconds],
     );
     const row = rows[0];
@@ -65,22 +98,26 @@ export class SupabaseQueueRepository implements QueueRepository {
     queueItemId: string,
     leaseToken: string,
     leaseSeconds: number,
-  ): Promise<string> {
+    signal?: AbortSignal,
+  ): Promise<LeaseWindow> {
     try {
-      const rows = await this.executor.query<{
-        lease_expires_at: string | Date;
-      }>("select private.renew_queue_item($1, $2, $3) as lease_expires_at", [
-        queueItemId,
-        leaseToken,
-        leaseSeconds,
-      ]);
-      const leaseExpiresAt = rows[0]?.lease_expires_at;
-      if (leaseExpiresAt === undefined) {
-        throw new Error("Lease renewal returned no deadline");
-      }
-      return leaseExpiresAt instanceof Date
-        ? leaseExpiresAt.toISOString()
-        : leaseExpiresAt;
+      const rows = await this.executor.query<LeaseWindowRow>(
+        `with renewed as (
+  select private.renew_queue_item($1, $2, $3) as lease_expires_at
+)
+select
+  lease_expires_at,
+  greatest(
+    0,
+    floor(extract(epoch from (lease_expires_at - clock_timestamp())) * 1000)
+  )::integer as lease_remaining_ms
+from renewed`,
+        [queueItemId, leaseToken, leaseSeconds],
+        { signal },
+      );
+      const row = rows[0];
+      if (row === undefined) throw new Error("Lease renewal returned no window");
+      return mapLeaseWindow(row);
     } catch (error) {
       translateQueueLeaseError(error);
     }

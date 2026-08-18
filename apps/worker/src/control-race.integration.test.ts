@@ -183,6 +183,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         leaseToken: LEASE_TOKEN,
         executionId: "a0000000-0000-4000-8000-000000000399",
         leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+        leaseRemainingMs: 60_000,
         payload: {},
       };
 

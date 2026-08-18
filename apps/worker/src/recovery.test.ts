@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeError } from "@agent-os/model-runtime";
 import {
   QueueLeaseLostError,
+  type LeaseWindow,
   type QueueItem,
   type QueueRepository,
   type SqlExecutor,
@@ -23,6 +24,7 @@ const QUEUE_ITEM: QueueItem = {
   leaseToken: "90000000-0000-4000-8000-000000000010",
   executionId: "a0000000-0000-4000-8000-000000000010",
   leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+  leaseRemainingMs: 30_000,
   payload: {},
 };
 
@@ -34,7 +36,10 @@ class ReclaimingQueue implements QueueRepository {
 
   constructor(
     private readonly item: QueueItem = QUEUE_ITEM,
-    private readonly renewal: string | Error = "2099-01-01T00:01:00.000Z",
+    private readonly renewal: LeaseWindow | Error = {
+      expiresAt: "2099-01-01T00:01:00.000Z",
+      remainingMs: 60_000,
+    },
   ) {}
 
   async claim(): Promise<QueueItem | null> {
@@ -46,7 +51,8 @@ class ReclaimingQueue implements QueueRepository {
     queueItemId: string,
     leaseToken: string,
     leaseSeconds: number,
-  ): Promise<string> {
+    _signal?: AbortSignal,
+  ): Promise<LeaseWindow> {
     this.renewals.push({
       id: queueItemId,
       token: leaseToken,
@@ -181,7 +187,10 @@ describe("lease heartbeat", () => {
       ...QUEUE_ITEM,
       leaseExpiresAt: "2026-08-17T01:01:00.000Z",
     };
-    const queue = new ReclaimingQueue(claimed, "2026-08-17T01:01:20.000Z");
+    const queue = new ReclaimingQueue(claimed, {
+      expiresAt: "2026-08-17T01:01:20.000Z",
+      remainingMs: 60_000,
+    });
     let finish!: () => void;
     const execution = new Promise<void>((resolve) => {
       finish = resolve;
@@ -246,15 +255,27 @@ describe("lease heartbeat", () => {
     expect(queue.deadItems).toEqual([]);
   });
 
-  it("aborts at the authoritative deadline when renewal hangs", async () => {
+  it("aborts a hung renewal before the authoritative lease expiry", async () => {
     vi.useFakeTimers();
     vi.setSystemTime("2026-08-17T01:00:00.000Z");
     const claimed = {
       ...QUEUE_ITEM,
       leaseExpiresAt: "2026-08-17T01:00:30.000Z",
+      leaseRemainingMs: 30_000,
     };
     const queue = new ReclaimingQueue(claimed);
-    queue.renew = async () => await new Promise<string>(() => undefined);
+    let renewalAborted = false;
+    queue.renew = async (_id, _token, _seconds, signal) =>
+      await new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener(
+          "abort",
+          () => {
+            renewalAborted = true;
+            reject(signal.reason);
+          },
+          { once: true },
+        );
+      });
 
     const resultPromise = runRecoveryIteration({
       queue,
@@ -268,12 +289,14 @@ describe("lease heartbeat", () => {
         }),
       onExhausted: async () => undefined,
     });
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(25_000);
 
     await expect(resultPromise).resolves.toEqual({
       status: "lease_lost",
       queueItemId: claimed.id,
     });
+    expect(renewalAborted).toBe(true);
+    expect(queue.completed).toEqual([]);
     expect(queue.deadItems).toEqual([]);
   });
 

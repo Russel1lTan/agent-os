@@ -52,6 +52,12 @@ export type RecoveredExecutionState = Readonly<{
   canRun(stepId: string): boolean;
 }>;
 
+function safetyDeadlineMs(remainingMs: number): number {
+  if (remainingMs <= 0) return 0;
+  const marginMs = Math.max(1, Math.min(5_000, Math.floor(remainingMs / 5)));
+  return Math.max(0, remainingMs - marginMs);
+}
+
 function safeWorkerError(error: Error): SafeWorkerError {
   const terminal = describeTerminalError(error);
   return Object.assign(new Error(terminal.diagnostic), terminal, {
@@ -111,6 +117,7 @@ export async function runRecoveryIteration(
   if (item === null) return { status: "idle" };
 
   const executionController = new AbortController();
+  const renewalController = new AbortController();
   let renewalTimer: ReturnType<typeof setTimeout> | undefined;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -128,20 +135,17 @@ export async function runRecoveryIteration(
     if (stopped) return;
     stopped = true;
     clearLeaseTimers();
+    renewalController.abort(error);
     executionController.abort(error);
     stopExecution(error);
   };
 
-  const scheduleDeadline = (leaseExpiresAt: string) => {
+  const scheduleDeadline = (remainingMs: number) => {
     if (stopped) return;
     if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-    const remainingMs = Math.max(
-      0,
-      Date.parse(leaseExpiresAt) - now().getTime(),
-    );
     deadlineTimer = setTimeout(
       () => abortExecution(new QueueLeaseLostError()),
-      remainingMs,
+      safetyDeadlineMs(remainingMs),
     );
   };
 
@@ -151,13 +155,14 @@ export async function runRecoveryIteration(
     renewalTimer = setTimeout(async () => {
       if (stopped) return;
       try {
-        const renewedUntil = await queue.renew(
+        const renewed = await queue.renew(
           item.id,
           item.leaseToken,
           leaseSeconds,
+          renewalController.signal,
         );
         if (stopped) return;
-        scheduleDeadline(renewedUntil);
+        scheduleDeadline(renewed.remainingMs);
         scheduleRenewal();
       } catch {
         abortExecution(new QueueLeaseLostError());
@@ -174,7 +179,7 @@ export async function runRecoveryIteration(
     });
   }
   if (!stopped) {
-    scheduleDeadline(item.leaseExpiresAt);
+    scheduleDeadline(item.leaseRemainingMs);
     scheduleRenewal();
   }
 
@@ -185,10 +190,12 @@ export async function runRecoveryIteration(
     await Promise.race([execution, stoppedExecution]);
     stopped = true;
     clearLeaseTimers();
+    renewalController.abort();
     return { status: "executed", queueItemId: item.id };
   } catch (caught) {
     stopped = true;
     clearLeaseTimers();
+    renewalController.abort();
     if (caught instanceof WorkerInterruptedError) {
       return { status: "interrupted", queueItemId: item.id };
     }

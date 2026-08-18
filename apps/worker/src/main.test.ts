@@ -35,6 +35,7 @@ const QUEUE_ITEM: QueueItem = {
   leaseToken: "90000000-0000-4000-8000-000000000001",
   executionId: "a0000000-0000-4000-8000-000000000001",
   leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+  leaseRemainingMs: 60_000,
   payload: {},
 };
 
@@ -49,8 +50,11 @@ class InMemoryQueue implements QueueRepository {
     return this.item;
   }
 
-  async renew(): Promise<string> {
-    return "2099-01-01T00:01:00.000Z";
+  async renew() {
+    return {
+      expiresAt: "2099-01-01T00:01:00.000Z",
+      remainingMs: 60_000,
+    };
   }
 
   async complete(queueItemId: string): Promise<void> {

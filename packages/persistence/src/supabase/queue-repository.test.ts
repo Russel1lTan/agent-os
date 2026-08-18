@@ -4,7 +4,7 @@ import {
   QueueLeaseLostError,
   SupabaseQueueRepository,
 } from "./queue-repository.js";
-import type { SqlExecutor } from "./sql-executor.js";
+import type { SqlExecutor, SqlQueryOptions } from "./sql-executor.js";
 
 const CLAIMED_ROW = {
   id: "70000000-0000-4000-8000-000000000001",
@@ -17,6 +17,7 @@ const CLAIMED_ROW = {
   lease_token: "90000000-0000-4000-8000-000000000001",
   execution_id: "a0000000-0000-4000-8000-000000000001",
   lease_expires_at: "2026-08-17T01:01:00.000Z",
+  lease_remaining_ms: 59_800,
   payload: { source: "run" },
 };
 
@@ -24,6 +25,7 @@ class ScriptedExecutor implements SqlExecutor {
   readonly statements: Array<{
     text: string;
     parameters: readonly unknown[];
+    options?: SqlQueryOptions;
   }> = [];
 
   constructor(
@@ -35,8 +37,9 @@ class ScriptedExecutor implements SqlExecutor {
   async query<T extends Record<string, unknown>>(
     text: string,
     parameters: readonly unknown[] = [],
+    options?: SqlQueryOptions,
   ): Promise<readonly T[]> {
-    this.statements.push({ text, parameters });
+    this.statements.push({ text, parameters, options });
     const response = this.responses.shift() ?? [];
     if (response instanceof Error) {
       throw response;
@@ -63,6 +66,7 @@ describe("SupabaseQueueRepository", () => {
       leaseToken: CLAIMED_ROW.lease_token,
       executionId: CLAIMED_ROW.execution_id,
       leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+      leaseRemainingMs: 59_800,
       payload: { source: "run" },
     });
     expect(executor.statements[0]?.parameters).toEqual(["worker-a", 60]);
@@ -74,18 +78,42 @@ describe("SupabaseQueueRepository", () => {
     await expect(repository.claim("worker-a", 60)).resolves.toBeNull();
   });
 
-  it("renews an unexpired opaque lease and returns the authoritative deadline", async () => {
+  it("renews an unexpired opaque lease and returns the authoritative lease window", async () => {
     const executor = new ScriptedExecutor([
-      [{ lease_expires_at: "2026-08-17T01:02:00.000Z" }],
+      [
+        {
+          lease_expires_at: "2026-08-17T01:02:00.000Z",
+          lease_remaining_ms: 59_700,
+        },
+      ],
     ]);
     const repository = new SupabaseQueueRepository(executor);
+    const controller = new AbortController();
 
     await expect(
-      repository.renew(CLAIMED_ROW.id, CLAIMED_ROW.lease_token, 60),
-    ).resolves.toBe("2026-08-17T01:02:00.000Z");
+      repository.renew(
+        CLAIMED_ROW.id,
+        CLAIMED_ROW.lease_token,
+        60,
+        controller.signal,
+      ),
+    ).resolves.toEqual({
+      expiresAt: "2026-08-17T01:02:00.000Z",
+      remainingMs: 59_700,
+    });
     expect(executor.statements[0]).toEqual({
-      text: "select private.renew_queue_item($1, $2, $3) as lease_expires_at",
+      text: `with renewed as (
+  select private.renew_queue_item($1, $2, $3) as lease_expires_at
+)
+select
+  lease_expires_at,
+  greatest(
+    0,
+    floor(extract(epoch from (lease_expires_at - clock_timestamp())) * 1000)
+  )::integer as lease_remaining_ms
+from renewed`,
       parameters: [CLAIMED_ROW.id, CLAIMED_ROW.lease_token, 60],
+      options: { signal: controller.signal },
     });
   });
 

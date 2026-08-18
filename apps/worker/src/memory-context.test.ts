@@ -311,6 +311,7 @@ const queueItem: QueueItem = {
   leaseToken: "90000000-0000-4000-8000-000000000001",
   executionId: "a0000000-0000-4000-8000-000000000001",
   leaseExpiresAt: "2026-08-17T01:00:00.000Z",
+  leaseRemainingMs: 60_000,
   payload: {},
 };
 

@@ -22,6 +22,11 @@ export type ExecutionFence = Readonly<{
   leaseToken: string;
 }>;
 
+export type LeaseWindow = Readonly<{
+  expiresAt: string;
+  remainingMs: number;
+}>;
+
 export type QueueItem = {
   id: string;
   ownerId: string;
@@ -33,6 +38,7 @@ export type QueueItem = {
   leaseToken: string;
   executionId: string;
   leaseExpiresAt: string;
+  leaseRemainingMs: number;
   payload: Record<string, unknown>;
 };
 
@@ -121,7 +127,8 @@ export interface QueueRepository {
     queueItemId: string,
     leaseToken: string,
     leaseSeconds: number,
-  ): Promise<string>;
+    signal?: AbortSignal,
+  ): Promise<LeaseWindow>;
   complete(queueItemId: string, leaseToken: string): Promise<void>;
   reschedule(
     queueItemId: string,

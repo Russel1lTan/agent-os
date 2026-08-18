@@ -676,6 +676,7 @@ export async function completeDemoRun(
     leaseToken: crypto.randomUUID(),
     executionId: crypto.randomUUID(),
     leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    leaseRemainingMs: 60_000,
     payload: {},
   };
   const responses =

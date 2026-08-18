@@ -250,6 +250,7 @@ describe("executeClaimedRun", () => {
           leaseToken: "90000000-0000-4000-8000-000000000099",
           executionId: "a0000000-0000-4000-8000-000000000099",
           leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+          leaseRemainingMs: 60_000,
           payload: {},
         },
       );
@@ -278,6 +279,7 @@ describe("executeClaimedRun", () => {
         leaseToken: "90000000-0000-4000-8000-000000000098",
         executionId: "a0000000-0000-4000-8000-000000000098",
         leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        leaseRemainingMs: 60_000,
         payload: {},
       },
     );
@@ -338,6 +340,7 @@ describe("executeClaimedRun", () => {
           leaseToken: "90000000-0000-4000-8000-000000000097",
           executionId: "a0000000-0000-4000-8000-000000000097",
           leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+          leaseRemainingMs: 60_000,
           payload: {},
         },
       ),
@@ -403,6 +406,7 @@ describe("executeClaimedRun", () => {
         leaseToken: "90000000-0000-4000-8000-000000000005",
         executionId: "a0000000-0000-4000-8000-000000000005",
         leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        leaseRemainingMs: 60_000,
         payload: {},
       },
     );
@@ -493,6 +497,7 @@ describe("executeClaimedRun", () => {
           leaseToken: `90000000-0000-4000-8000-00000000000${version}`,
           executionId: `a0000000-0000-4000-8000-00000000000${version}`,
           leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+          leaseRemainingMs: 60_000,
           payload: {},
         },
       );
@@ -547,6 +552,7 @@ describe("executeClaimedRun", () => {
       leaseToken: "90000000-0000-4000-8000-000000000004",
       executionId: "a0000000-0000-4000-8000-000000000004",
       leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+      leaseRemainingMs: 60_000,
       payload: {},
     };
 
@@ -607,6 +613,7 @@ describe("executeClaimedRun", () => {
       leaseToken: "90000000-0000-4000-8000-000000000001",
       executionId: "a0000000-0000-4000-8000-000000000001",
       leaseExpiresAt: "2026-08-17T01:00:00.000Z",
+      leaseRemainingMs: 60_000,
       payload: {},
     };
 
@@ -670,6 +677,7 @@ describe("executeClaimedRun", () => {
       leaseToken: "90000000-0000-4000-8000-000000000002",
       executionId: "a0000000-0000-4000-8000-000000000002",
       leaseExpiresAt: "2026-08-17T01:00:00.000Z",
+      leaseRemainingMs: 60_000,
       payload: {},
     };
 
@@ -712,6 +720,7 @@ describe("executeClaimedRun", () => {
       leaseToken: "90000000-0000-4000-8000-000000000003",
       executionId: "a0000000-0000-4000-8000-000000000003",
       leaseExpiresAt: "2026-08-17T01:00:00.000Z",
+      leaseRemainingMs: 60_000,
       payload: {},
     };
 
