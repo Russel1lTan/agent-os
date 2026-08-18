@@ -1,6 +1,8 @@
 import { expect, test } from "./fixtures";
 
-test("shows observed fake-runtime health after a durable demo run completes", async ({ page }) => {
+test("shows observed fake-runtime health after a durable demo run completes", async ({
+  page,
+}) => {
   await page.goto("/tasks/new");
   await page
     .getByLabel("Team", { exact: true })
