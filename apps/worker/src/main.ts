@@ -152,15 +152,18 @@ async function waitForDelay(
 ): Promise<void> {
   if (signal.aborted) return;
   await new Promise<void>((resolveWait) => {
-    const timer = setTimeout(resolveWait, delayMs);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolveWait();
-      },
-      { once: true },
-    );
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolveWait();
+    };
+    const onAbort = () => finish();
+    timer = setTimeout(finish, delayMs);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { getEventListeners } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   QueueLeaseLostError,
@@ -18,6 +19,10 @@ import {
   workerSmokeCheck,
 } from "./main.js";
 import { SupabaseExecutionStore } from "./supabase-execution-store.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const QUEUE_ITEM: QueueItem = {
   id: "70000000-0000-4000-8000-000000000001",
@@ -177,6 +182,26 @@ describe("runWorkerIteration", () => {
 });
 
 describe("production worker lifecycle", () => {
+  it("removes each completed poll-delay abort listener", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const iteration = vi.fn(async () => ({ status: "idle" as const }));
+    const loop = runWorkerLoop({
+      signal: controller.signal,
+      pollMinMs: 100,
+      pollMaxMs: 100,
+      iteration,
+    });
+
+    await vi.advanceTimersByTimeAsync(350);
+    expect(iteration.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(1);
+
+    controller.abort();
+    await loop;
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
+
   it("parses bounded server-only settings without exposing credential values", () => {
     const config = parseWorkerEnvironment({
       AGENT_OS_DATABASE_URL:
