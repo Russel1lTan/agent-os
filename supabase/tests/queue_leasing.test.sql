@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 
-select plan(20);
+select plan(24);
 
 insert into auth.users (id, email)
 values ('10000000-0000-4000-8000-000000000010', 'queue-owner@example.com');
@@ -164,6 +164,39 @@ select ok(
     'EXECUTE'
   ),
   'PUBLIC cannot renew a worker lease'
+);
+
+select ok(
+  has_function_privilege(
+    'service_role',
+    'private.settle_execution_control(uuid, uuid)',
+    'EXECUTE'
+  ),
+  'service_role can settle requested execution control'
+);
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    'private.settle_execution_control(uuid, uuid)',
+    'EXECUTE'
+  ),
+  'authenticated cannot settle requested execution control'
+);
+select ok(
+  not has_function_privilege(
+    'anon',
+    'private.settle_execution_control(uuid, uuid)',
+    'EXECUTE'
+  ),
+  'anon cannot settle requested execution control'
+);
+select ok(
+  not has_function_privilege(
+    'public',
+    'private.settle_execution_control(uuid, uuid)',
+    'EXECUTE'
+  ),
+  'PUBLIC cannot settle requested execution control'
 );
 
 select cmp_ok(

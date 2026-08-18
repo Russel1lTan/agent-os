@@ -126,11 +126,16 @@ describe.skipIf(DATABASE_URL === undefined)(
     });
 
     afterAll(async () => {
+      await workerExecutor.query(`
+        drop trigger if exists agent_os_test_fail_control_settlement
+          on public.queue_items;
+        drop function if exists public.agent_os_test_fail_control_settlement();
+      `);
       await removeFixture(workerExecutor);
       await Promise.all([workerExecutor.close(), controlExecutor.close()]);
     });
 
-    it("consumes a pause committed by a second session while the model is gated", async () => {
+    it("rolls back atomic pause settlement when queue completion fails, then retries cleanly", async () => {
       const store = new SupabaseExecutionStore(workerExecutor);
       await expect(store.findRun(RUN_ID)).resolves.toMatchObject({
         snapshot: {
@@ -186,6 +191,47 @@ describe.skipIf(DATABASE_URL === undefined)(
         leaseRemainingMs: 60_000,
         payload: {},
       };
+      const readRunStatus = async () =>
+        (
+          await workerExecutor.query<{ status: string }>(
+            "select status from public.runs where id = $1",
+            [RUN_ID],
+          )
+        )[0]?.status;
+      const readQueueStatus = async () =>
+        (
+          await workerExecutor.query<{ status: string }>(
+            "select status from public.queue_items where id = $1",
+            [QUEUE_ID],
+          )
+        )[0]?.status;
+      const readLeaseMetadata = async () => {
+        const row = (
+          await workerExecutor.query<{
+            lease_owner: string | null;
+            lease_token: string | null;
+            lease_expires_at: string | null;
+          }>(
+            `select lease_owner, lease_token, lease_expires_at
+             from public.queue_items where id = $1`,
+            [QUEUE_ID],
+          )
+        )[0];
+        return {
+          leaseOwner: row?.lease_owner ?? null,
+          leaseToken: row?.lease_token ?? null,
+          leaseExpiresAt: row?.lease_expires_at ?? null,
+        };
+      };
+      const countRunPausedEvents = async () =>
+        Number(
+          (
+            await workerExecutor.query<{ count: string }>(
+              "select count(*)::text as count from public.run_events where run_id = $1 and event_type = 'run_paused'",
+              [RUN_ID],
+            )
+          )[0]?.count ?? "0",
+        );
 
       const execution = executeClaimedRun(
         {
@@ -206,21 +252,61 @@ describe.skipIf(DATABASE_URL === undefined)(
          where id = $1 and status = 'planning'`,
         [RUN_ID],
       );
+      await workerExecutor.query(`
+        create or replace function public.agent_os_test_fail_control_settlement()
+        returns trigger
+        language plpgsql
+        as $trigger$
+        begin
+          if new.id = '${QUEUE_ID}'::uuid and new.status = 'completed' then
+            raise exception 'forced queue settlement failure';
+          end if;
+          return new;
+        end;
+        $trigger$;
+        create trigger agent_os_test_fail_control_settlement
+        before update on public.queue_items
+        for each row execute function public.agent_os_test_fail_control_settlement();
+      `);
       releaseModel();
 
-      await expect(execution).resolves.toBeUndefined();
-      await expect(
-        workerExecutor.query<{ status: string }>(
-          "select status from public.runs where id = $1",
-          [RUN_ID],
-        ),
-      ).resolves.toEqual([{ status: "paused" }]);
-      await expect(
-        workerExecutor.query<{ status: string }>(
-          "select status from public.queue_items where id = $1",
-          [QUEUE_ID],
-        ),
-      ).resolves.toEqual([{ status: "completed" }]);
+      try {
+        await expect(execution).rejects.toThrow(
+          /forced queue settlement failure/u,
+        );
+        await expect(readRunStatus()).resolves.toBe("pause_requested");
+        await expect(readQueueStatus()).resolves.toBe("leased");
+        await expect(countRunPausedEvents()).resolves.toBe(0);
+      } finally {
+        await workerExecutor.query(`
+          drop trigger if exists agent_os_test_fail_control_settlement
+            on public.queue_items;
+          drop function if exists public.agent_os_test_fail_control_settlement();
+        `);
+      }
+
+      const secondExecution = executeClaimedRun(
+        {
+          runtime,
+          store,
+          memory: {
+            listCandidates: async () => [],
+            save: async (item) => item,
+          },
+          audits: { saveAttemptAudit: async () => undefined },
+        },
+        queueItem,
+      );
+
+      await expect(secondExecution).resolves.toBeUndefined();
+      await expect(readRunStatus()).resolves.toBe("paused");
+      await expect(readQueueStatus()).resolves.toBe("completed");
+      await expect(readLeaseMetadata()).resolves.toEqual({
+        leaseOwner: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      });
+      await expect(countRunPausedEvents()).resolves.toBe(1);
     });
   },
 );

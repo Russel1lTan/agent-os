@@ -30,6 +30,12 @@ type TransitionRow = {
   version: number;
 };
 
+type ControlSettlementRow = {
+  run_status: RunState["status"];
+  run_version: number;
+  control_action: "pause" | "cancel";
+};
+
 type RecoveryRow = {
   recovery: {
     plan: unknown;
@@ -183,31 +189,17 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     );
   }
 
-  async getRequestedControl(runId: string) {
-    const rows = await this.executor.query<{
-      status: RunState["status"];
-      version: number;
-    }>(
-      `select status, version from public.runs
-       where id = $1 and status in ('pause_requested', 'cancel_requested')`,
-      [runId],
+  async settleRequestedControl(fence: ExecutionFence) {
+    const rows = await this.fencedQuery<ControlSettlementRow>(
+      "select * from private.settle_execution_control($1, $2)",
+      fenceParameters(fence),
     );
     const row = rows[0];
     if (row === undefined) return null;
     return {
-      action:
-        row.status === "pause_requested"
-          ? ("pause" as const)
-          : ("cancel" as const),
-      state: { status: row.status, version: row.version },
+      action: row.control_action,
+      state: { status: row.run_status, version: row.run_version },
     };
-  }
-
-  async pauseQueueItem(fence: ExecutionFence): Promise<void> {
-    await this.fencedQuery(
-      "select private.pause_queue_item($1, $2)",
-      fenceParameters(fence),
-    );
   }
 
   async completeQueueItem(

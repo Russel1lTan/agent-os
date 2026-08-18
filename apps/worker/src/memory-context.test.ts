@@ -237,10 +237,9 @@ class InMemoryStore implements ExecuteRunStore {
   async saveFinalOutput(_fence: unknown, _runId: string, output: string) {
     this.finalOutput = output;
   }
-  async getRequestedControl() {
+  async settleRequestedControl() {
     return null;
   }
-  async pauseQueueItem() {}
   async completeQueueItem() {}
   async acknowledgeTerminalQueueItem() {}
   async saveRetrievalLog(log: Record<string, unknown>) {

@@ -93,7 +93,7 @@ class InMemoryRunStore implements ExecuteRunStore {
   readonly events: string[] = [];
   readonly outputs = new Map<string, string>();
   readonly completedKeys = new Set<string>();
-  readonly pausedQueueItems = new Set<string>();
+  readonly settledQueueItems = new Set<string>();
   readonly controlRequests: Array<"pause" | "cancel"> = [];
   readonly terminalAcknowledgements: string[] = [];
   controlPollsBeforeRequest = 0;
@@ -164,36 +164,46 @@ class InMemoryRunStore implements ExecuteRunStore {
     this.finalOutput = output;
   }
 
-  async getRequestedControl(): Promise<{
+  async settleRequestedControl(fence: {
+    queueItemId: string;
+    leaseToken: string;
+  }): Promise<{
     action: "pause" | "cancel";
     state: RunState;
   } | null> {
+    let action: "pause" | "cancel";
     if (this.run.state.status === "pause_requested") {
-      return { action: "pause", state: this.run.state };
+      action = "pause";
+    } else if (this.run.state.status === "cancel_requested") {
+      action = "cancel";
+    } else {
+      if (this.controlPollsBeforeRequest > 0) {
+        this.controlPollsBeforeRequest -= 1;
+        return null;
+      }
+      const requestedAction = this.controlRequests.shift();
+      if (requestedAction === undefined) return null;
+      action = requestedAction;
+      this.run.state = transitionRun(
+        this.run.state,
+        action === "pause"
+          ? { type: "REQUEST_PAUSE" }
+          : { type: "REQUEST_CANCEL" },
+      );
+      this.events.push(
+        action === "pause" ? "pause_requested" : "cancel_requested",
+      );
     }
-    if (this.run.state.status === "cancel_requested") {
-      return { action: "cancel", state: this.run.state };
-    }
-    if (this.controlPollsBeforeRequest > 0) {
-      this.controlPollsBeforeRequest -= 1;
-      return null;
-    }
-    const action = this.controlRequests.shift();
-    if (action === undefined) return null;
     this.run.state = transitionRun(
       this.run.state,
-      action === "pause"
-        ? { type: "REQUEST_PAUSE" }
-        : { type: "REQUEST_CANCEL" },
+      action === "pause" ? { type: "PAUSE" } : { type: "CANCEL" },
     );
-    this.events.push(
-      action === "pause" ? "pause_requested" : "cancel_requested",
-    );
-    return { action, state: this.run.state };
-  }
-
-  async pauseQueueItem(fence: { queueItemId: string }): Promise<void> {
-    this.pausedQueueItems.add(fence.queueItemId);
+    this.events.push(action === "pause" ? "run_paused" : "run_cancelled");
+    this.settledQueueItems.add(fence.queueItemId);
+    return {
+      action,
+      state: this.run.state,
+    };
   }
 
   async completeQueueItem(
@@ -346,7 +356,7 @@ describe("executeClaimedRun", () => {
       ),
     ).resolves.toBeUndefined();
     expect(record.state.status).toBe("paused");
-    expect(store.pausedQueueItems).toEqual(
+    expect(store.settledQueueItems).toEqual(
       new Set(["70000000-0000-4000-8000-000000000097"]),
     );
   });
@@ -687,7 +697,7 @@ describe("executeClaimedRun", () => {
     );
 
     expect(store.run.state).toEqual({ status: "paused", version: 3 });
-    expect(store.pausedQueueItems).toEqual(new Set([queueItem.id]));
+    expect(store.settledQueueItems).toEqual(new Set([queueItem.id]));
     expect(store.outputs.size).toBe(0);
     expect(runtime.requestCount).toBe(1);
   });
@@ -730,7 +740,7 @@ describe("executeClaimedRun", () => {
     );
 
     expect(store.run.state).toEqual({ status: "cancelled", version: 3 });
-    expect(store.completedKeys).toEqual(new Set([queueItem.idempotencyKey]));
+    expect(store.settledQueueItems).toEqual(new Set([queueItem.id]));
     expect(store.outputs.size).toBe(0);
     expect(runtime.requestCount).toBe(1);
   });

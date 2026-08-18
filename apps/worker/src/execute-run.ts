@@ -72,11 +72,10 @@ export interface ExecuteRunStore {
     runId: string,
     output: string,
   ): Promise<void>;
-  getRequestedControl(runId: string): Promise<{
+  settleRequestedControl(fence: ExecutionFence): Promise<{
     action: "pause" | "cancel";
     state: RunState;
   } | null>;
-  pauseQueueItem(fence: ExecutionFence): Promise<void>;
   completeQueueItem(
     fence: ExecutionFence,
     idempotencyKey: string,
@@ -292,34 +291,12 @@ async function stopIfRequested(
   store: ExecuteRunStore,
   run: RunExecutionRecord,
   fence: ExecutionFence,
-  queueItem: QueueItem,
 ): Promise<boolean> {
-  const control = await store.getRequestedControl(run.id);
+  const control = await store.settleRequestedControl(fence);
   if (control === null) {
     return false;
   }
   run.state = control.state;
-
-  if (control.action === "pause") {
-    run.state = await store.transition(
-      fence,
-      run.id,
-      run.state,
-      { type: "PAUSE" },
-      "run_paused",
-    );
-    await store.pauseQueueItem(fence);
-    return true;
-  }
-
-  run.state = await store.transition(
-    fence,
-    run.id,
-    run.state,
-    { type: "CANCEL" },
-    "run_cancelled",
-  );
-  await store.completeQueueItem(fence, queueItem.idempotencyKey);
   return true;
 }
 
@@ -331,7 +308,6 @@ async function transitionAtSafeBoundary(
   store: ExecuteRunStore,
   run: RunExecutionRecord,
   fence: ExecutionFence,
-  queueItem: QueueItem,
   action: RunAction,
   eventType: string,
 ): Promise<boolean> {
@@ -347,7 +323,7 @@ async function transitionAtSafeBoundary(
   } catch (error) {
     if (
       error instanceof RunVersionConflictError &&
-      (await stopIfRequested(store, run, fence, queueItem))
+      (await stopIfRequested(store, run, fence))
     ) {
       return true;
     }
@@ -386,7 +362,7 @@ export async function executeClaimedRun(
     return;
   }
 
-  if (await stopIfRequested(store, run, fence, queueItem)) {
+  if (await stopIfRequested(store, run, fence)) {
     return;
   }
 
@@ -420,7 +396,6 @@ export async function executeClaimedRun(
           store,
           run,
           fence,
-          queueItem,
           { type: "START_RUNNING" },
           "run_started",
         )
@@ -438,7 +413,6 @@ export async function executeClaimedRun(
           store,
           run,
           fence,
-          queueItem,
           { type: "START_PLANNING" },
           "planning_started",
         )
@@ -454,7 +428,7 @@ export async function executeClaimedRun(
       ],
     });
     assertExecutionActive(signal);
-    if (await stopIfRequested(store, run, fence, queueItem)) return;
+    if (await stopIfRequested(store, run, fence)) return;
     const planResult = await runtime.generate({
       purpose: "planning",
       ...runtimeParameters(run.snapshot, coordinator.id),
@@ -477,7 +451,7 @@ export async function executeClaimedRun(
         ),
     });
     assertExecutionActive(signal);
-    if (await stopIfRequested(store, run, fence, queueItem)) return;
+    if (await stopIfRequested(store, run, fence)) return;
     plan = validateCoordinatorPlan(planResult.value, run.snapshot);
     await store.savePlan(fence, run.id, plan);
     assertExecutionActive(signal);
@@ -486,13 +460,12 @@ export async function executeClaimedRun(
         store,
         run,
         fence,
-        queueItem,
         { type: "PLAN_READY" },
         "plan_ready",
       )
     )
       return;
-    if (await stopIfRequested(store, run, fence, queueItem)) {
+    if (await stopIfRequested(store, run, fence)) {
       return;
     }
     assertExecutionActive(signal);
@@ -501,7 +474,6 @@ export async function executeClaimedRun(
         store,
         run,
         fence,
-        queueItem,
         { type: "START_RUNNING" },
         "run_started",
       )
@@ -527,7 +499,7 @@ export async function executeClaimedRun(
         .join("\n");
 
       assertExecutionActive(signal);
-      if (await stopIfRequested(store, run, fence, queueItem)) return;
+      if (await stopIfRequested(store, run, fence)) return;
       await store.startStep(fence, run.id, step.id, step.agentId);
       const executionContext = await buildContext(run, memory, {
         agentId: agent.id,
@@ -539,7 +511,7 @@ export async function executeClaimedRun(
         ],
       });
       assertExecutionActive(signal);
-      if (await stopIfRequested(store, run, fence, queueItem)) return;
+      if (await stopIfRequested(store, run, fence)) return;
       const result = await runtime.generate({
         purpose: "execution",
         ...runtimeParameters(run.snapshot, agent.id),
@@ -562,10 +534,10 @@ export async function executeClaimedRun(
           ),
       });
       assertExecutionActive(signal);
-      if (await stopIfRequested(store, run, fence, queueItem)) return;
+      if (await stopIfRequested(store, run, fence)) return;
       completedOutputs.set(step.id, result.value.output);
       await store.completeStep(fence, run.id, step.id, result.value.output);
-      if (await stopIfRequested(store, run, fence, queueItem)) {
+      if (await stopIfRequested(store, run, fence)) {
         return;
       }
     }
@@ -575,7 +547,6 @@ export async function executeClaimedRun(
         store,
         run,
         fence,
-        queueItem,
         { type: "START_SYNTHESIS" },
         "synthesis_started",
       )
@@ -620,7 +591,6 @@ export async function executeClaimedRun(
       store,
       run,
       fence,
-      queueItem,
       { type: "COMPLETE" },
       "run_completed",
     )

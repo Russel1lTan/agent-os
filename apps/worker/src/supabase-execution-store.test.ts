@@ -37,6 +37,39 @@ class ScriptedExecutor implements SqlExecutor {
 }
 
 describe("SupabaseExecutionStore", () => {
+  it.each([
+    {
+      rows: [
+        {
+          run_status: "paused",
+          run_version: 3,
+          control_action: "pause",
+        },
+      ],
+      expected: {
+        action: "pause",
+        state: { status: "paused", version: 3 },
+      },
+    },
+    { rows: [], expected: null },
+  ])(
+    "settles requested control through one fenced RPC ($expected)",
+    async ({ rows, expected }) => {
+      const executor = new ScriptedExecutor([rows]);
+      const store = new SupabaseExecutionStore(executor);
+
+      await expect(store.settleRequestedControl(FENCE)).resolves.toEqual(
+        expected,
+      );
+      expect(executor.statements).toEqual([
+        {
+          text: "select * from private.settle_execution_control($1, $2)",
+          parameters: [FENCE.queueItemId, FENCE.leaseToken],
+        },
+      ]);
+    },
+  );
+
   it("loads the durable plan and completed step output through the fenced recovery RPC", async () => {
     const executor = new ScriptedExecutor([
       [
@@ -100,13 +133,12 @@ describe("SupabaseExecutionStore", () => {
     );
     await store.completeStep(FENCE, RUN_ID, "research", "Evidence");
     await store.saveFinalOutput(FENCE, RUN_ID, "Final answer");
-    await store.pauseQueueItem(FENCE);
     await store.completeQueueItem(FENCE, "run:key");
 
     expect(
       executor.statements.map(({ parameters }) => parameters.slice(0, 2)),
     ).toEqual(
-      Array.from({ length: 7 }, () => [FENCE.queueItemId, FENCE.leaseToken]),
+      Array.from({ length: 6 }, () => [FENCE.queueItemId, FENCE.leaseToken]),
     );
     expect(executor.statements.map(({ text }) => text)).toEqual([
       expect.stringContaining("private.transition_execution_run"),
@@ -114,7 +146,6 @@ describe("SupabaseExecutionStore", () => {
       expect.stringContaining("private.start_execution_step"),
       expect.stringContaining("private.complete_execution_step"),
       expect.stringContaining("private.save_execution_final_output"),
-      expect.stringContaining("private.pause_queue_item"),
       expect.stringContaining("private.complete_queue_item"),
     ]);
   });
