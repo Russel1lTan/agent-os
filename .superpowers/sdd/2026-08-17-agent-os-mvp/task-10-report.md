@@ -105,6 +105,8 @@ Implementation commit: `08de63a` (`fix: fence durable execution claims`). The ev
 - `npm run lint` — passed.
 - `npx prettier --check tests/e2e/fixtures.ts` — passed.
 - Local Chrome-targeted Playwright verification was blocked before it reported a test outcome: sandbox `EPERM` replacing `test-results/.last-run.json`. Root task was asked to run targeted and full Chrome E2E from its environment.
+- Root Chrome verification: `tests/e2e/recovery-workflow.spec.ts` — 1/1 passed in 16.3s (test: 9.0s).
+- Root Chrome full original-condition verification: `npm run e2e` — 3 tests / 3 workers passed in 20.2s (run: 8.3s; recovery: 9.9s; memory: 13.2s).
 
 ## Review fix round 2
 
