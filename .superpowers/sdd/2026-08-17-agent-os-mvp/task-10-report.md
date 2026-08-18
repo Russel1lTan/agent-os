@@ -85,6 +85,27 @@ The only unclosed verification is a fresh local rerun of the now-27-case focused
 
 Implementation commit: `08de63a` (`fix: fence durable execution claims`). The evidence/report update is committed separately so the implementation commit remains independently reviewable.
 
+## E2E demo-owner isolation
+
+### Root cause
+
+- The Dashboard correctly aggregates all runs belonging to its current owner, but every parallel Playwright spec still used the same fallback demo owner. `tests/e2e/fixtures.ts` created a unique `demoOwnerId` and set `x-agent-os-demo-owner`, yet Playwright fixtures are lazy and no spec requested that fixture. All three workers consequently exercised `DEMO_OWNER_ID`, so the recovery spec observed the other tests' completed runs.
+- A distinct valid demo owner also needs the read-only demo definition catalogue cloned with that owner ID; otherwise the task form has no selectable team. The demo request resolver validates the header as a domain ID and retains the interactive fallback for absent/invalid values.
+
+### RED evidence
+
+- Root-captured `npm run e2e` ran all three E2E files in parallel. The recovery demo itself completed, but its Dashboard assertion expected `1 observed runs` and `1 completed` while the truthful owner aggregate rendered `3 observed runs` and `3 completed`.
+- The concrete regression protected is a Dashboard health view leaking runs from another owner because E2E owner identity is not propagated. It would make an owner-scoped production health aggregate report another workspace's activity.
+
+### Fix and GREEN evidence
+
+- Made the unique `demoOwnerId` fixture automatic, so every E2E browser context carries its own validated demo-owner header. Specs use `page.request`, which shares the browser-context request defaults, for their completion calls. The exact one-run Dashboard assertions remain unchanged because they now describe the recovery owner alone.
+- `npm test -- --run apps/web/src/lib/auth.test.ts apps/web/src/lib/definition-repositories.test.ts` — 2 files, 3 tests passed.
+- `npm run typecheck` — passed.
+- `npm run lint` — passed.
+- `npx prettier --check tests/e2e/fixtures.ts` — passed.
+- Local Chrome-targeted Playwright verification was blocked before it reported a test outcome: sandbox `EPERM` replacing `test-results/.last-run.json`. Root task was asked to run targeted and full Chrome E2E from its environment.
+
 ## Review fix round 2
 
 ### Root causes and RED evidence

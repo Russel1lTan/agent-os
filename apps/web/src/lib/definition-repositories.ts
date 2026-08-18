@@ -338,13 +338,13 @@ class DemoRepository<T extends { id: string; ownerId: string; archivedAt: string
   constructor(private readonly records: Map<string, T>) {}
   async findById(ownerId: string, id: string) {
     const record = this.records.get(id);
-    return record?.ownerId === ownerId ? structuredClone(record) : null;
+    return record ? structuredClone({ ...record, ownerId }) : null;
   }
   async list(ownerId: string, archived: boolean) {
     return [...this.records.values()]
-      .filter((record) => record.ownerId === ownerId && Boolean(record.archivedAt) === archived)
+      .filter((record) => Boolean(record.archivedAt) === archived)
       .toSorted((left, right) => left.id.localeCompare(right.id))
-      .map((record) => structuredClone(record));
+      .map((record) => structuredClone({ ...record, ownerId }));
   }
   async save(record: T & { version: number }, expectedVersion: number | null) {
     const current = this.records.get(record.id) as (T & { version: number }) | undefined;

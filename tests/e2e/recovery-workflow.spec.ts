@@ -1,9 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
-test("shows observed fake-runtime health after a durable demo run completes", async ({
-  page,
-  request,
-}) => {
+test("shows observed fake-runtime health after a durable demo run completes", async ({ page }) => {
   await page.goto("/tasks/new");
   await page
     .getByLabel("Team", { exact: true })
@@ -14,7 +11,7 @@ test("shows observed fake-runtime health after a durable demo run completes", as
   const runId = page.url().split("/").at(-1)!;
   expect(
     (
-      await request.post(`/api/demo/runs/${runId}/complete?mode=recovery`)
+      await page.request.post(`/api/demo/runs/${runId}/complete?mode=recovery`)
     ).status(),
   ).toBe(204);
 
