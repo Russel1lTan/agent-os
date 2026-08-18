@@ -123,6 +123,7 @@ class InMemoryStore implements ExecuteRunStore {
   async getRequestedControl() { return null; }
   async pauseQueueItem() {}
   async completeQueueItem() {}
+  async acknowledgeTerminalQueueItem() {}
   async saveRetrievalLog(log: Record<string, unknown>) { this.retrievalLogs.push(log); }
   async saveUsageRecord(record: Record<string, unknown>) { this.usageRecords.push(record); }
 }

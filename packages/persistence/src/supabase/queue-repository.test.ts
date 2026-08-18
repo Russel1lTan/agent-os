@@ -74,6 +74,34 @@ describe("SupabaseQueueRepository", () => {
     await expect(repository.claim("worker-a", 60)).resolves.toBeNull();
   });
 
+  it("renews an unexpired opaque lease and returns the authoritative deadline", async () => {
+    const executor = new ScriptedExecutor([
+      [{ lease_expires_at: "2026-08-17T01:02:00.000Z" }],
+    ]);
+    const repository = new SupabaseQueueRepository(executor);
+
+    await expect(
+      repository.renew(CLAIMED_ROW.id, CLAIMED_ROW.lease_token, 60),
+    ).resolves.toBe("2026-08-17T01:02:00.000Z");
+    expect(executor.statements[0]).toEqual({
+      text: "select private.renew_queue_item($1, $2, $3) as lease_expires_at",
+      parameters: [CLAIMED_ROW.id, CLAIMED_ROW.lease_token, 60],
+    });
+  });
+
+  it("turns a rejected renewal into the same typed lost-lease error", async () => {
+    const databaseError = Object.assign(new Error("queue lease lost"), {
+      code: "55000",
+    });
+    const repository = new SupabaseQueueRepository(
+      new ScriptedExecutor([databaseError]),
+    );
+
+    await expect(
+      repository.renew(CLAIMED_ROW.id, CLAIMED_ROW.lease_token, 60),
+    ).rejects.toBeInstanceOf(QueueLeaseLostError);
+  });
+
   it("turns the database lease guard into a typed lost-lease error", async () => {
     const databaseError = Object.assign(new Error("queue lease lost"), {
       code: "55000",

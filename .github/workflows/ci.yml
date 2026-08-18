@@ -25,5 +25,6 @@ jobs:
           AGENT_OS_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
       - run: npx supabase test db
       - run: npm run build
+      - run: npm run smoke --workspace @agent-os/worker
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e

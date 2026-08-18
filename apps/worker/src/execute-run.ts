@@ -15,13 +15,14 @@ import type {
   ModelMessage,
   ModelRuntime,
 } from "@agent-os/model-runtime";
-import type {
-  ExecutionFence,
-  MemoryRepository,
-  QueueItem,
-  RetrievalLog,
-  RunAuditRepository,
-  UsageRecord,
+import {
+  RunVersionConflictError,
+  type ExecutionFence,
+  type MemoryRepository,
+  type QueueItem,
+  type RetrievalLog,
+  type RunAuditRepository,
+  type UsageRecord,
 } from "@agent-os/persistence";
 
 import { recoverExecutionState } from "./recovery.js";
@@ -79,6 +80,10 @@ export interface ExecuteRunStore {
   completeQueueItem(
     fence: ExecutionFence,
     idempotencyKey: string,
+  ): Promise<void>;
+  acknowledgeTerminalQueueItem(
+    fence: ExecutionFence,
+    status: "completed" | "failed" | "cancelled",
   ): Promise<void>;
 }
 
@@ -318,9 +323,42 @@ async function stopIfRequested(
   return true;
 }
 
+function assertExecutionActive(signal: AbortSignal | undefined): void {
+  signal?.throwIfAborted();
+}
+
+async function transitionAtSafeBoundary(
+  store: ExecuteRunStore,
+  run: RunExecutionRecord,
+  fence: ExecutionFence,
+  queueItem: QueueItem,
+  action: RunAction,
+  eventType: string,
+): Promise<boolean> {
+  try {
+    run.state = await store.transition(
+      fence,
+      run.id,
+      run.state,
+      action,
+      eventType,
+    );
+    return false;
+  } catch (error) {
+    if (
+      error instanceof RunVersionConflictError
+      && await stopIfRequested(store, run, fence, queueItem)
+    ) {
+      return true;
+    }
+    throw error;
+  }
+}
+
 export async function executeClaimedRun(
   dependencies: ExecuteRunDependencies,
   queueItem: QueueItem,
+  signal?: AbortSignal,
 ): Promise<void> {
   const { runtime, store, memory, audits } = dependencies;
   const fence: ExecutionFence = {
@@ -328,13 +366,28 @@ export async function executeClaimedRun(
     leaseToken: queueItem.leaseToken,
   };
 
+  assertExecutionActive(signal);
   if (await store.isIdempotencyComplete(queueItem.idempotencyKey)) {
+    await store.completeQueueItem(fence, queueItem.idempotencyKey);
     return;
   }
 
   const run = await store.findRun(queueItem.runId);
   if (!run) {
     throw new Error(`Run ${queueItem.runId} was not found`);
+  }
+
+  if (
+    run.state.status === "completed"
+    || run.state.status === "failed"
+    || run.state.status === "cancelled"
+  ) {
+    await store.acknowledgeTerminalQueueItem(fence, run.state.status);
+    return;
+  }
+
+  if (await stopIfRequested(store, run, fence, queueItem)) {
+    return;
   }
 
   const coordinator = agentFor(
@@ -361,29 +414,30 @@ export async function executeClaimedRun(
       );
     }
     if (run.state.status === "ready") {
-      if (await stopIfRequested(store, run, fence, queueItem)) {
-        return;
-      }
-      run.state = await store.transition(
+      assertExecutionActive(signal);
+      if (await transitionAtSafeBoundary(
+        store,
+        run,
         fence,
-        run.id,
-        run.state,
+        queueItem,
         { type: "START_RUNNING" },
         "run_started",
-      );
+      )) return;
     }
   } else {
     if (run.state.status !== "queued" && run.state.status !== "planning") {
       throw new Error(`Run ${run.id} cannot recover from ${run.state.status}`);
     }
     if (run.state.status === "queued") {
-      run.state = await store.transition(
+      assertExecutionActive(signal);
+      if (await transitionAtSafeBoundary(
+        store,
+        run,
         fence,
-        run.id,
-        run.state,
+        queueItem,
         { type: "START_PLANNING" },
         "planning_started",
-      );
+      )) return;
     }
     const planningContext = await buildContext(run, memory, {
       agentId: coordinator.id,
@@ -393,10 +447,13 @@ export async function executeClaimedRun(
         `Team instructions: ${run.snapshot.team.instructions}`,
       ],
     });
+    assertExecutionActive(signal);
+    if (await stopIfRequested(store, run, fence, queueItem)) return;
     const planResult = await runtime.generate({
       purpose: "planning",
       ...runtimeParameters(run.snapshot, coordinator.id),
       schema: CoordinatorPlanSchema,
+      ...(signal === undefined ? {} : { signal }),
       messages: [
         ...instructionStack(run.snapshot, coordinator.id),
         { role: "user", content: planningContext.content },
@@ -413,25 +470,31 @@ export async function executeClaimedRun(
           attempt,
         ),
     });
+    assertExecutionActive(signal);
+    if (await stopIfRequested(store, run, fence, queueItem)) return;
     plan = validateCoordinatorPlan(planResult.value, run.snapshot);
     await store.savePlan(fence, run.id, plan);
-    run.state = await store.transition(
+    assertExecutionActive(signal);
+    if (await transitionAtSafeBoundary(
+      store,
+      run,
       fence,
-      run.id,
-      run.state,
+      queueItem,
       { type: "PLAN_READY" },
       "plan_ready",
-    );
+    )) return;
     if (await stopIfRequested(store, run, fence, queueItem)) {
       return;
     }
-    run.state = await store.transition(
+    assertExecutionActive(signal);
+    if (await transitionAtSafeBoundary(
+      store,
+      run,
       fence,
-      run.id,
-      run.state,
+      queueItem,
       { type: "START_RUNNING" },
       "run_started",
-    );
+    )) return;
   }
 
   const completedOutputs =
@@ -451,6 +514,8 @@ export async function executeClaimedRun(
         )
         .join("\n");
 
+      assertExecutionActive(signal);
+      if (await stopIfRequested(store, run, fence, queueItem)) return;
       await store.startStep(fence, run.id, step.id, step.agentId);
       const executionContext = await buildContext(run, memory, {
         agentId: agent.id,
@@ -461,10 +526,13 @@ export async function executeClaimedRun(
           dependenciesText ? `Prior outputs:\n${dependenciesText}` : "",
         ],
       });
+      assertExecutionActive(signal);
+      if (await stopIfRequested(store, run, fence, queueItem)) return;
       const result = await runtime.generate({
         purpose: "execution",
         ...runtimeParameters(run.snapshot, agent.id),
         schema: AgentStepResultSchema,
+        ...(signal === undefined ? {} : { signal }),
         messages: [
           ...instructionStack(run.snapshot, agent.id),
           { role: "user", content: executionContext.content },
@@ -481,19 +549,23 @@ export async function executeClaimedRun(
             attempt,
           ),
       });
+      assertExecutionActive(signal);
+      if (await stopIfRequested(store, run, fence, queueItem)) return;
       completedOutputs.set(step.id, result.value.output);
       await store.completeStep(fence, run.id, step.id, result.value.output);
       if (await stopIfRequested(store, run, fence, queueItem)) {
         return;
       }
     }
-    run.state = await store.transition(
+    assertExecutionActive(signal);
+    if (await transitionAtSafeBoundary(
+      store,
+      run,
       fence,
-      run.id,
-      run.state,
+      queueItem,
       { type: "START_SYNTHESIS" },
       "synthesis_started",
-    );
+    )) return;
   }
 
   const synthesisContext = await buildContext(run, memory, {
@@ -504,10 +576,12 @@ export async function executeClaimedRun(
       `Prior outputs:\n${JSON.stringify(Object.fromEntries(completedOutputs))}`,
     ],
   });
+  assertExecutionActive(signal);
   const synthesis = await runtime.generate({
     purpose: "synthesis",
     ...runtimeParameters(run.snapshot, coordinator.id),
     schema: SynthesisResultSchema,
+    ...(signal === undefined ? {} : { signal }),
     messages: [
       ...instructionStack(run.snapshot, coordinator.id),
       { role: "user", content: synthesisContext.content },
@@ -524,13 +598,15 @@ export async function executeClaimedRun(
         attempt,
       ),
   });
+  assertExecutionActive(signal);
   await store.saveFinalOutput(fence, run.id, synthesis.value.output);
-  run.state = await store.transition(
+  if (await transitionAtSafeBoundary(
+    store,
+    run,
     fence,
-    run.id,
-    run.state,
+    queueItem,
     { type: "COMPLETE" },
     "run_completed",
-  );
+  )) return;
   await store.completeQueueItem(fence, queueItem.idempotencyKey);
 }

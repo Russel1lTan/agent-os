@@ -5,6 +5,7 @@ import {
   type RunState,
 } from "@agent-os/domain";
 import {
+  translateRunVersionError,
   translateQueueLeaseError,
   type ExecutionFence,
   type SqlExecutor,
@@ -115,15 +116,20 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     eventType: string,
   ): Promise<RunState> {
     const next = transitionRun(state, action);
-    const rows = await this.fencedQuery<TransitionRow>(
-      "select * from private.transition_execution_run($1, $2, $3, $4, $5::jsonb)",
-      [
-        ...fenceParameters(fence),
-        state.version,
-        next.status,
-        { type: eventType, action: action.type },
-      ],
-    );
+    let rows: readonly TransitionRow[];
+    try {
+      rows = await this.fencedQuery<TransitionRow>(
+        "select * from private.transition_execution_run($1, $2, $3, $4, $5::jsonb)",
+        [
+          ...fenceParameters(fence),
+          state.version,
+          next.status,
+          { type: eventType, action: action.type },
+        ],
+      );
+    } catch (error) {
+      translateRunVersionError(error);
+    }
     const row = rows[0];
     if (row === undefined || row.id !== runId) {
       throw new Error(`Transition for run ${runId} returned no matching row`);
@@ -210,6 +216,16 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
   ): Promise<void> {
     await this.fencedQuery(
       "select private.complete_queue_item($1, $2)",
+      fenceParameters(fence),
+    );
+  }
+
+  async acknowledgeTerminalQueueItem(
+    fence: ExecutionFence,
+    _status: "completed" | "failed" | "cancelled",
+  ): Promise<void> {
+    await this.fencedQuery(
+      "select private.acknowledge_terminal_queue_item($1, $2)",
       fenceParameters(fence),
     );
   }

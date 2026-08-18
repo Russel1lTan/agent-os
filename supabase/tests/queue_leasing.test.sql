@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 
-select plan(14);
+select plan(20);
 
 insert into auth.users (id, email)
 values ('10000000-0000-4000-8000-000000000010', 'queue-owner@example.com');
@@ -133,8 +133,63 @@ select results_eq(
   'claiming records the lease owner and status'
 );
 
+select ok(
+  has_function_privilege(
+    'service_role',
+    'private.renew_queue_item(uuid, uuid, integer)',
+    'EXECUTE'
+  ),
+  'service_role can renew a worker lease'
+);
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    'private.renew_queue_item(uuid, uuid, integer)',
+    'EXECUTE'
+  ),
+  'authenticated cannot renew a worker lease'
+);
+select ok(
+  not has_function_privilege(
+    'anon',
+    'private.renew_queue_item(uuid, uuid, integer)',
+    'EXECUTE'
+  ),
+  'anon cannot renew a worker lease'
+);
+select ok(
+  not has_function_privilege(
+    'public',
+    'private.renew_queue_item(uuid, uuid, integer)',
+    'EXECUTE'
+  ),
+  'PUBLIC cannot renew a worker lease'
+);
+
+select cmp_ok(
+  private.renew_queue_item(
+    '70000000-0000-4000-8000-000000000010',
+    (select lease_token from claim_a),
+    120
+  ),
+  '>',
+  now() + interval '90 seconds',
+  'the current token extends its authoritative lease deadline'
+);
+
 update public.queue_items
 set lease_expires_at = now() - interval '1 minute';
+
+select throws_ok(
+  $$select private.renew_queue_item(
+    '70000000-0000-4000-8000-000000000010',
+    (select lease_token from claim_a),
+    60
+  )$$,
+  '55000',
+  'queue lease lost',
+  'an expired lease cannot renew itself'
+);
 
 create temp table claim_b as
 select id, lease_token

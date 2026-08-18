@@ -10,6 +10,6 @@
     { "path": "../../packages/model-runtime" },
     { "path": "../../packages/persistence" }
   ],
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/*.test.ts"]
 }
-

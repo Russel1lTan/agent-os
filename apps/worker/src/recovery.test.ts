@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RuntimeError } from "@agent-os/model-runtime";
 import {
@@ -30,10 +30,30 @@ class ReclaimingQueue implements QueueRepository {
   claims = 0;
   completed: string[] = [];
   deadItems: string[] = [];
+  renewals: Array<{ id: string; token: string; seconds: number }> = [];
+
+  constructor(
+    private readonly item: QueueItem = QUEUE_ITEM,
+    private readonly renewal: string | Error = "2099-01-01T00:01:00.000Z",
+  ) {}
 
   async claim(): Promise<QueueItem | null> {
     this.claims += 1;
-    return this.claims === 1 ? QUEUE_ITEM : null;
+    return this.claims === 1 ? this.item : null;
+  }
+
+  async renew(
+    queueItemId: string,
+    leaseToken: string,
+    leaseSeconds: number,
+  ): Promise<string> {
+    this.renewals.push({
+      id: queueItemId,
+      token: leaseToken,
+      seconds: leaseSeconds,
+    });
+    if (this.renewal instanceof Error) throw this.renewal;
+    return this.renewal;
   }
 
   async complete(queueItemId: string, _workerId: string): Promise<void> {
@@ -146,6 +166,143 @@ describe("recovery", () => {
 
     expect(recovered.completedOutputs.size).toBe(0);
     expect(recovered.canRun("review")).toBe(false);
+  });
+});
+
+describe("lease heartbeat", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("renews a long-running claim before its deadline and passes one abort signal", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-08-17T01:00:00.000Z");
+    const claimed = {
+      ...QUEUE_ITEM,
+      leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+    };
+    const queue = new ReclaimingQueue(
+      claimed,
+      "2026-08-17T01:01:20.000Z",
+    );
+    let finish!: () => void;
+    const execution = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let executionSignal: AbortSignal | undefined;
+
+    const resultPromise = runRecoveryIteration({
+      queue,
+      workerId: "worker-recovery",
+      leaseSeconds: 60,
+      execute: async (_item, signal) => {
+        executionSignal = signal;
+        await execution;
+      },
+      onExhausted: async () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(queue.renewals).toEqual([
+      { id: claimed.id, token: claimed.leaseToken, seconds: 60 },
+    ]);
+    expect(executionSignal?.aborted).toBe(false);
+    finish();
+    await expect(resultPromise).resolves.toEqual({
+      status: "executed",
+      queueItemId: claimed.id,
+    });
+  });
+
+  it("aborts without queue mutation when another worker has reclaimed the lease", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-08-17T01:00:00.000Z");
+    const claimed = {
+      ...QUEUE_ITEM,
+      leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+    };
+    const queue = new ReclaimingQueue(claimed, new QueueLeaseLostError());
+    const exhausted: Error[] = [];
+
+    const resultPromise = runRecoveryIteration({
+      queue,
+      workerId: "worker-recovery",
+      leaseSeconds: 60,
+      execute: async (_item, signal) =>
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        }),
+      onExhausted: async (_item, error) => {
+        exhausted.push(error);
+      },
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    await expect(resultPromise).resolves.toEqual({
+      status: "lease_lost",
+      queueItemId: claimed.id,
+    });
+    expect(exhausted).toEqual([]);
+    expect(queue.completed).toEqual([]);
+    expect(queue.deadItems).toEqual([]);
+  });
+
+  it("aborts at the authoritative deadline when renewal hangs", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-08-17T01:00:00.000Z");
+    const claimed = {
+      ...QUEUE_ITEM,
+      leaseExpiresAt: "2026-08-17T01:00:30.000Z",
+    };
+    const queue = new ReclaimingQueue(claimed);
+    queue.renew = async () => await new Promise<string>(() => undefined);
+
+    const resultPromise = runRecoveryIteration({
+      queue,
+      workerId: "worker-recovery",
+      leaseSeconds: 60,
+      execute: async (_item, signal) =>
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        }),
+      onExhausted: async () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await expect(resultPromise).resolves.toEqual({
+      status: "lease_lost",
+      queueItemId: claimed.id,
+    });
+    expect(queue.deadItems).toEqual([]);
+  });
+
+  it("returns interrupted without mutating the claim during shutdown", async () => {
+    const controller = new AbortController();
+    const queue = new ReclaimingQueue();
+
+    const resultPromise = runRecoveryIteration({
+      queue,
+      workerId: "worker-recovery",
+      signal: controller.signal,
+      execute: async (_item, signal) =>
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        }),
+      onExhausted: async () => undefined,
+    });
+    controller.abort();
+
+    await expect(resultPromise).resolves.toEqual({
+      status: "interrupted",
+      queueItemId: QUEUE_ITEM.id,
+    });
+    expect(queue.deadItems).toEqual([]);
   });
 });
 

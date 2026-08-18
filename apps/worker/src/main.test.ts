@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   QueueLeaseLostError,
@@ -10,7 +10,13 @@ import {
 } from "@agent-os/persistence";
 import { FakeRuntime, RuntimeError } from "@agent-os/model-runtime";
 
-import { createProductionExecuteRunDependencies, runWorkerIteration } from "./main.js";
+import {
+  createProductionExecuteRunDependencies,
+  parseWorkerEnvironment,
+  runWorkerIteration,
+  runWorkerLoop,
+  workerSmokeCheck,
+} from "./main.js";
 import { SupabaseExecutionStore } from "./supabase-execution-store.js";
 
 const QUEUE_ITEM: QueueItem = {
@@ -36,6 +42,10 @@ class InMemoryQueue implements QueueRepository {
 
   async claim(): Promise<QueueItem | null> {
     return this.item;
+  }
+
+  async renew(): Promise<string> {
+    return "2099-01-01T00:01:00.000Z";
   }
 
   async complete(queueItemId: string): Promise<void> {
@@ -154,4 +164,80 @@ describe("runWorkerIteration", () => {
       expect(queue.rescheduled.size).toBe(0);
     },
   );
+});
+
+describe("production worker lifecycle", () => {
+  it("parses bounded server-only settings without exposing credential values", () => {
+    const config = parseWorkerEnvironment({
+      AGENT_OS_DATABASE_URL: "postgresql://worker:secret@db.example.com/agent_os",
+      OPENAI_API_KEY: "sk-private-worker-key",
+      AGENT_OS_WORKER_ID: "worker-primary",
+      AGENT_OS_WORKER_MAX_CONNECTIONS: "3",
+      AGENT_OS_WORKER_LEASE_SECONDS: "90",
+      AGENT_OS_WORKER_POLL_MIN_MS: "125",
+      AGENT_OS_WORKER_POLL_MAX_MS: "1000",
+      AGENT_OS_WORKER_MAX_ATTEMPTS: "4",
+      AGENT_OS_WORKER_RETRY_DELAY_MS: "45000",
+    });
+
+    expect(config).toMatchObject({
+      workerId: "worker-primary",
+      maxConnections: 3,
+      leaseSeconds: 90,
+      pollMinMs: 125,
+      pollMaxMs: 1_000,
+      maxAttempts: 4,
+      retryDelayMs: 45_000,
+    });
+    expect(JSON.stringify(config)).not.toContain("sk-private-worker-key");
+    expect(JSON.stringify(config)).not.toContain("worker:secret");
+  });
+
+  it("rejects missing credentials and inverted polling bounds", () => {
+    expect(() => parseWorkerEnvironment({})).toThrow();
+    expect(() =>
+      parseWorkerEnvironment({
+        AGENT_OS_DATABASE_URL: "postgresql://worker:secret@db.example.com/agent_os",
+        OPENAI_API_KEY: "sk-private-worker-key",
+        AGENT_OS_WORKER_POLL_MIN_MS: "1000",
+        AGENT_OS_WORKER_POLL_MAX_MS: "100",
+      }),
+    ).toThrow(/poll/i);
+  });
+
+  it("uses bounded exponential idle backoff and resets it after work", async () => {
+    const controller = new AbortController();
+    const waits: number[] = [];
+    const results = [
+      { status: "idle" as const },
+      { status: "idle" as const },
+      { status: "idle" as const },
+      { status: "executed" as const, queueItemId: "queue-1" },
+      { status: "idle" as const },
+    ];
+    const iteration = vi.fn(async () => results.shift() ?? { status: "idle" as const });
+
+    await runWorkerLoop({
+      signal: controller.signal,
+      pollMinMs: 100,
+      pollMaxMs: 400,
+      iteration,
+      wait: async (delayMs) => {
+        waits.push(delayMs);
+        if (waits.length === 4) controller.abort();
+      },
+    });
+
+    expect(waits).toEqual([100, 200, 400, 100]);
+    expect(iteration).toHaveBeenCalledTimes(5);
+  });
+
+  it("provides a no-network executable smoke contract", () => {
+    expect(workerSmokeCheck()).toEqual({
+      status: "ok",
+      runtime: "openai-responses",
+      queue: "supabase-postgres",
+      liveModelCall: false,
+    });
+  });
 });

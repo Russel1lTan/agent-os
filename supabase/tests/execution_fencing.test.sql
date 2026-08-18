@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, private, extensions;
 
-select plan(27);
+select plan(34);
 
 insert into public.tasks (id, owner_id, team_id, goal)
 values (
@@ -266,14 +266,55 @@ select throws_ok(
   'queue lease lost',
   'a stale token cannot complete the queue item'
 );
+
+update public.runs
+set status = 'completed'
+where id = '60000000-0000-4000-8000-000000000110';
 select lives_ok(
   $$
-    select private.complete_queue_item(
+    select private.acknowledge_terminal_queue_item(
       '70000000-0000-4000-8000-000000000110',
       (select lease_token from third_claim)
     )
   $$,
-  'the current token can complete the queue item'
+  'a reclaimed completed run is idempotently acknowledged'
+);
+select is(
+  (select status from public.queue_items where id = '70000000-0000-4000-8000-000000000110'),
+  'completed',
+  'completed and cancelled runs acknowledge queue work as completed'
+);
+
+insert into public.queue_items (
+  id,
+  owner_id,
+  run_id,
+  idempotency_key
+) values (
+  '70000000-0000-4000-8000-000000000111',
+  '10000000-0000-4000-8000-000000000100',
+  '60000000-0000-4000-8000-000000000110',
+  'run:60000000-0000-4000-8000-000000000110:terminal-failed'
+);
+create temp table failed_claim as
+select id, lease_token
+from private.claim_queue_item('same-worker', 60);
+update public.runs
+set status = 'failed'
+where id = '60000000-0000-4000-8000-000000000110';
+select lives_ok(
+  $$
+    select private.acknowledge_terminal_queue_item(
+      '70000000-0000-4000-8000-000000000111',
+      (select lease_token from failed_claim)
+    )
+  $$,
+  'a reclaimed failed run is idempotently acknowledged'
+);
+select is(
+  (select status from public.queue_items where id = '70000000-0000-4000-8000-000000000111'),
+  'dead',
+  'a failed run acknowledges queue work as dead'
 );
 
 select ok(
@@ -307,6 +348,38 @@ select ok(
     'EXECUTE'
   ),
   'PUBLIC cannot execute the fenced transition function'
+);
+select ok(
+  has_function_privilege(
+    'service_role',
+    'private.acknowledge_terminal_queue_item(uuid, uuid)',
+    'EXECUTE'
+  ),
+  'service_role can acknowledge terminal work'
+);
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    'private.acknowledge_terminal_queue_item(uuid, uuid)',
+    'EXECUTE'
+  ),
+  'authenticated cannot acknowledge terminal work'
+);
+select ok(
+  not has_function_privilege(
+    'anon',
+    'private.acknowledge_terminal_queue_item(uuid, uuid)',
+    'EXECUTE'
+  ),
+  'anon cannot acknowledge terminal work'
+);
+select ok(
+  not has_function_privilege(
+    'public',
+    'private.acknowledge_terminal_queue_item(uuid, uuid)',
+    'EXECUTE'
+  ),
+  'PUBLIC cannot acknowledge terminal work'
 );
 
 select * from finish();

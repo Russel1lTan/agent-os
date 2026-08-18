@@ -117,6 +117,11 @@ export interface RunAuditRepository {
 
 export interface QueueRepository {
   claim(workerId: string, leaseSeconds: number): Promise<QueueItem | null>;
+  renew(
+    queueItemId: string,
+    leaseToken: string,
+    leaseSeconds: number,
+  ): Promise<string>;
   complete(queueItemId: string, leaseToken: string): Promise<void>;
   reschedule(
     queueItemId: string,

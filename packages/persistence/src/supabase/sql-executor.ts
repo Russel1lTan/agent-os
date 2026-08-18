@@ -13,9 +13,10 @@ export interface CloseableSqlExecutor extends SqlExecutor {
 
 export function createPostgresExecutor(
   connectionString: string,
+  maxConnections = 5,
 ): CloseableSqlExecutor {
   const sql = postgres(connectionString, {
-    max: 5,
+    max: maxConnections,
     prepare: false,
   });
 

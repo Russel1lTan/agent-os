@@ -1,6 +1,6 @@
 begin;
 set local search_path = public, extensions;
-select plan(13);
+select plan(16);
 
 select function_privs_are('public', 'create_task_run', array['uuid','text','integer','integer'], 'anon', array[]::text[], 'anonymous callers cannot submit runs');
 select function_privs_are('public', 'control_run', array['uuid','integer','text'], 'authenticated', array['EXECUTE'], 'authenticated callers may use invariant-preserving controls');
@@ -30,5 +30,25 @@ select results_eq($$select count(*)::text || ':' || min(idempotency_key) from pu
 select throws_ok($$select public.create_task_run('83000000-0000-4000-8000-000000000001', 'Broken', 0, 15)$$, 'P0001', 'input token budget must be positive', 'invalid creation rolls back before any durable write');
 select is((select count(*) from public.tasks), 1::bigint, 'failed creation leaves no partial task');
 select throws_ok($$select public.control_run((select id from public.runs), 99, 'pause')$$, '40001', 'run version mismatch', 'stale controls are rejected atomically');
+
+reset role;
+update public.runs set status = 'paused', version = 1 where owner_id = '81000000-0000-4000-8000-000000000001';
+update public.queue_items set status = 'completed' where owner_id = '81000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '81000000-0000-4000-8000-000000000001', true);
+select results_eq(
+  $$select status from public.control_run((select id from public.runs), 1, 'cancel')$$,
+  array['cancelled'::text],
+  'cancelling a paused run reaches a terminal state without a worker'
+);
+select ok(
+  (select completed_at is not null from public.runs),
+  'direct paused cancellation records terminal completion time'
+);
+select is(
+  (select count(*) from public.queue_items where status in ('queued', 'leased')),
+  0::bigint,
+  'paused cancellation does not strand work or create an unnecessary queue item'
+);
 select * from finish();
 rollback;

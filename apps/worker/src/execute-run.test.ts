@@ -9,7 +9,10 @@ import {
   type Team,
 } from "@agent-os/domain";
 import { FakeRuntime } from "@agent-os/model-runtime";
-import type { QueueItem } from "@agent-os/persistence";
+import {
+  RunVersionConflictError,
+  type QueueItem,
+} from "@agent-os/persistence";
 
 import {
   executeClaimedRun,
@@ -95,6 +98,8 @@ class InMemoryRunStore implements ExecuteRunStore {
   readonly completedKeys = new Set<string>();
   readonly pausedQueueItems = new Set<string>();
   readonly controlRequests: Array<"pause" | "cancel"> = [];
+  readonly terminalAcknowledgements: string[] = [];
+  controlPollsBeforeRequest = 0;
   plan: unknown = null;
   finalOutput: string | null = null;
   recoveryState: {
@@ -166,6 +171,16 @@ class InMemoryRunStore implements ExecuteRunStore {
     action: "pause" | "cancel";
     state: RunState;
   } | null> {
+    if (this.run.state.status === "pause_requested") {
+      return { action: "pause", state: this.run.state };
+    }
+    if (this.run.state.status === "cancel_requested") {
+      return { action: "cancel", state: this.run.state };
+    }
+    if (this.controlPollsBeforeRequest > 0) {
+      this.controlPollsBeforeRequest -= 1;
+      return null;
+    }
     const action = this.controlRequests.shift();
     if (action === undefined) return null;
     this.run.state = transitionRun(
@@ -191,6 +206,13 @@ class InMemoryRunStore implements ExecuteRunStore {
     this.completedKeys.add(idempotencyKey);
   }
 
+  async acknowledgeTerminalQueueItem(
+    _fence: { queueItemId: string; leaseToken: string },
+    status: "completed" | "failed" | "cancelled",
+  ): Promise<void> {
+    this.terminalAcknowledgements.push(status);
+  }
+
   async saveRetrievalLog(): Promise<void> {}
 
   async saveUsageRecord(): Promise<void> {}
@@ -210,6 +232,125 @@ const emptyAudits = {
 };
 
 describe("executeClaimedRun", () => {
+  it.each(["completed", "cancelled", "failed"] as const)(
+    "idempotently acknowledges a reclaimed %s run without model work",
+    async (status) => {
+      const runtime = new FakeRuntime([]);
+      const record = executionRecord();
+      record.state = { status, version: 7 };
+      const store = new InMemoryRunStore(record);
+
+      await executeClaimedRun(
+        { runtime, store, memory: emptyMemory, audits: emptyAudits },
+        {
+          id: "70000000-0000-4000-8000-000000000099",
+          ownerId: OWNER_ID,
+          runId: RUN_ID,
+          stepId: null,
+          idempotencyKey: `run:${RUN_ID}:terminal`,
+          attemptCount: 2,
+          leaseOwner: "worker-recovery",
+          leaseToken: "90000000-0000-4000-8000-000000000099",
+          executionId: "a0000000-0000-4000-8000-000000000099",
+          leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+          payload: {},
+        },
+      );
+
+      expect(runtime.requestCount).toBe(0);
+      expect(store.terminalAcknowledgements).toEqual([status]);
+    },
+  );
+
+  it("consumes an already-requested pause before starting model work", async () => {
+    const runtime = new FakeRuntime([]);
+    const record = executionRecord();
+    record.state = { status: "pause_requested", version: 2 };
+    const store = new InMemoryRunStore(record);
+
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      {
+        id: "70000000-0000-4000-8000-000000000098",
+        ownerId: OWNER_ID,
+        runId: RUN_ID,
+        stepId: null,
+        idempotencyKey: `run:${RUN_ID}:requested`,
+        attemptCount: 1,
+        leaseOwner: "worker-a",
+        leaseToken: "90000000-0000-4000-8000-000000000098",
+        executionId: "a0000000-0000-4000-8000-000000000098",
+        leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        payload: {},
+      },
+    );
+
+    expect(record.state.status).toBe("paused");
+    expect(runtime.requestCount).toBe(0);
+  });
+
+  it("turns a plan transition version race into the requested safe boundary", async () => {
+    class RacingStore extends InMemoryRunStore {
+      private raced = false;
+
+      override async transition(
+        fence: { queueItemId: string; leaseToken: string },
+        runId: string,
+        state: RunState,
+        action: RunAction,
+        eventType: string,
+      ): Promise<RunState> {
+        if (eventType === "plan_ready" && !this.raced) {
+          this.raced = true;
+          this.run.state = transitionRun(this.run.state, {
+            type: "REQUEST_PAUSE",
+          });
+          throw new RunVersionConflictError();
+        }
+        return await super.transition(fence, runId, state, action, eventType);
+      }
+    }
+
+    const runtime = new FakeRuntime([
+      {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research",
+            completionCriteria: "Return evidence",
+            dependsOn: [],
+          },
+        ],
+      },
+    ]);
+    const record = executionRecord();
+    const store = new RacingStore(record);
+
+    await expect(
+      executeClaimedRun(
+        { runtime, store, memory: emptyMemory, audits: emptyAudits },
+        {
+          id: "70000000-0000-4000-8000-000000000097",
+          ownerId: OWNER_ID,
+          runId: RUN_ID,
+          stepId: null,
+          idempotencyKey: `run:${RUN_ID}:race`,
+          attemptCount: 1,
+          leaseOwner: "worker-a",
+          leaseToken: "90000000-0000-4000-8000-000000000097",
+          executionId: "a0000000-0000-4000-8000-000000000097",
+          leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+          payload: {},
+        },
+      ),
+    ).resolves.toBeUndefined();
+    expect(record.state.status).toBe("paused");
+    expect(store.pausedQueueItems).toEqual(
+      new Set(["70000000-0000-4000-8000-000000000097"]),
+    );
+  });
+
   it("updates the durable completed-output map when a partial dependency is rerun", async () => {
     const runtime = new FakeRuntime([
       { output: "Fresh research" },
@@ -520,6 +661,7 @@ describe("executeClaimedRun", () => {
     ]);
     const store = new InMemoryRunStore(executionRecord());
     store.controlRequests.push("pause");
+    store.controlPollsBeforeRequest = 2;
     const queueItem: QueueItem = {
       id: "70000000-0000-4000-8000-000000000002",
       ownerId: OWNER_ID,
@@ -539,7 +681,7 @@ describe("executeClaimedRun", () => {
       queueItem,
     );
 
-    expect(store.run.state).toEqual({ status: "paused", version: 4 });
+    expect(store.run.state).toEqual({ status: "paused", version: 3 });
     expect(store.pausedQueueItems).toEqual(new Set([queueItem.id]));
     expect(store.outputs.size).toBe(0);
     expect(runtime.requestCount).toBe(1);
@@ -561,6 +703,7 @@ describe("executeClaimedRun", () => {
     ]);
     const store = new InMemoryRunStore(executionRecord());
     store.controlRequests.push("cancel");
+    store.controlPollsBeforeRequest = 2;
     const queueItem: QueueItem = {
       id: "70000000-0000-4000-8000-000000000003",
       ownerId: OWNER_ID,
@@ -580,7 +723,7 @@ describe("executeClaimedRun", () => {
       queueItem,
     );
 
-    expect(store.run.state).toEqual({ status: "cancelled", version: 4 });
+    expect(store.run.state).toEqual({ status: "cancelled", version: 3 });
     expect(store.completedKeys).toEqual(new Set([queueItem.idempotencyKey]));
     expect(store.outputs.size).toBe(0);
     expect(runtime.requestCount).toBe(1);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   QueueLeaseLostError,
+  RunVersionConflictError,
   type ExecutionFence,
   type SqlExecutor,
 } from "@agent-os/persistence";
@@ -135,5 +136,24 @@ describe("SupabaseExecutionStore", () => {
         "planning_started",
       ),
     ).rejects.toBeInstanceOf(QueueLeaseLostError);
+  });
+
+  it("translates a control race into a typed run-version conflict", async () => {
+    const databaseError = Object.assign(new Error("run version mismatch"), {
+      code: "40001",
+    });
+    const store = new SupabaseExecutionStore(
+      new ScriptedExecutor([databaseError]),
+    );
+
+    await expect(
+      store.transition(
+        FENCE,
+        RUN_ID,
+        { status: "planning", version: 1 },
+        { type: "PLAN_READY" },
+        "plan_ready",
+      ),
+    ).rejects.toBeInstanceOf(RunVersionConflictError);
   });
 });

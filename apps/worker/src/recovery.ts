@@ -12,20 +12,29 @@ export type WorkerIterationResult =
   | { status: "executed"; queueItemId: string }
   | { status: "rescheduled"; queueItemId: string }
   | { status: "dead"; queueItemId: string }
-  | { status: "lease_lost"; queueItemId: string };
+  | { status: "lease_lost"; queueItemId: string }
+  | { status: "interrupted"; queueItemId: string };
 
 export type SafeWorkerError = Error & TerminalError & { retryable: boolean };
 
 export type WorkerIterationDependencies = {
   queue: QueueRepository;
   workerId: string;
-  execute(item: QueueItem): Promise<void>;
+  execute(item: QueueItem, signal: AbortSignal): Promise<void>;
   onExhausted(item: QueueItem, error: SafeWorkerError): Promise<void>;
+  signal?: AbortSignal;
   now?: () => Date;
   leaseSeconds?: number;
   retryDelayMs?: number;
   maxAttempts?: number;
 };
+
+class WorkerInterruptedError extends Error {
+  constructor() {
+    super("Worker interrupted");
+    this.name = "WorkerInterruptedError";
+  }
+}
 
 export type RecoveryStep = Readonly<{
   id: string;
@@ -101,10 +110,88 @@ export async function runRecoveryIteration(
 
   if (item === null) return { status: "idle" };
 
+  const executionController = new AbortController();
+  let renewalTimer: ReturnType<typeof setTimeout> | undefined;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let stopExecution!: (error: Error) => void;
+  const stoppedExecution = new Promise<never>((_resolve, reject) => {
+    stopExecution = reject;
+  });
+
+  const clearLeaseTimers = () => {
+    if (renewalTimer !== undefined) clearTimeout(renewalTimer);
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+  };
+
+  const abortExecution = (error: Error) => {
+    if (stopped) return;
+    stopped = true;
+    clearLeaseTimers();
+    executionController.abort(error);
+    stopExecution(error);
+  };
+
+  const scheduleDeadline = (leaseExpiresAt: string) => {
+    if (stopped) return;
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+    const remainingMs = Math.max(
+      0,
+      Date.parse(leaseExpiresAt) - now().getTime(),
+    );
+    deadlineTimer = setTimeout(
+      () => abortExecution(new QueueLeaseLostError()),
+      remainingMs,
+    );
+  };
+
+  const scheduleRenewal = () => {
+    if (stopped) return;
+    const cadenceMs = Math.max(1, Math.floor((leaseSeconds * 1_000) / 3));
+    renewalTimer = setTimeout(async () => {
+      if (stopped) return;
+      try {
+        const renewedUntil = await queue.renew(
+          item.id,
+          item.leaseToken,
+          leaseSeconds,
+        );
+        if (stopped) return;
+        scheduleDeadline(renewedUntil);
+        scheduleRenewal();
+      } catch {
+        abortExecution(new QueueLeaseLostError());
+      }
+    }, cadenceMs);
+  };
+
+  const onInterrupted = () => abortExecution(new WorkerInterruptedError());
+  if (dependencies.signal?.aborted) {
+    onInterrupted();
+  } else {
+    dependencies.signal?.addEventListener("abort", onInterrupted, {
+      once: true,
+    });
+  }
+  if (!stopped) {
+    scheduleDeadline(item.leaseExpiresAt);
+    scheduleRenewal();
+  }
+
   try {
-    await execute(item);
+    const execution = Promise.resolve().then(() =>
+      execute(item, executionController.signal),
+    );
+    await Promise.race([execution, stoppedExecution]);
+    stopped = true;
+    clearLeaseTimers();
     return { status: "executed", queueItemId: item.id };
   } catch (caught) {
+    stopped = true;
+    clearLeaseTimers();
+    if (caught instanceof WorkerInterruptedError) {
+      return { status: "interrupted", queueItemId: item.id };
+    }
     if (caught instanceof QueueLeaseLostError) {
       return { status: "lease_lost", queueItemId: item.id };
     }
@@ -126,5 +213,7 @@ export async function runRecoveryIteration(
     await onExhausted(item, safeWorkerError(error));
     await queue.dead(item.id, item.leaseToken);
     return { status: "dead", queueItemId: item.id };
+  } finally {
+    dependencies.signal?.removeEventListener("abort", onInterrupted);
   }
 }
