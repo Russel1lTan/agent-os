@@ -20,10 +20,39 @@ export function createPostgresExecutor(
   connectionString: string,
   maxConnections = 5,
 ): CloseableSqlExecutor {
-  const sql = postgres(connectionString, {
-    max: maxConnections,
-    prepare: false,
-  });
+  const createClient = () =>
+    postgres(connectionString, {
+      max: maxConnections,
+      prepare: false,
+    });
+  let sql = createClient();
+  let recycleTask: Promise<void> | undefined;
+  let activeClientEnded = false;
+  let closed = false;
+
+  const recycleClient = (staleClient: typeof sql): Promise<void> => {
+    if (recycleTask !== undefined) return recycleTask;
+    if (sql !== staleClient) return Promise.resolve();
+
+    const recycling = (async () => {
+      try {
+        await staleClient.end({ timeout: 0 });
+      } finally {
+        if (sql === staleClient) {
+          activeClientEnded = true;
+          if (!closed) {
+            sql = createClient();
+            activeClientEnded = false;
+          }
+        }
+      }
+    })();
+    const tracked = recycling.finally(() => {
+      if (recycleTask === tracked) recycleTask = undefined;
+    });
+    recycleTask = tracked;
+    return tracked;
+  };
 
   return {
     async query<T extends Record<string, unknown>>(
@@ -31,9 +60,12 @@ export function createPostgresExecutor(
       parameters: readonly unknown[] = [],
       options: SqlQueryOptions = {},
     ): Promise<readonly T[]> {
+      if (recycleTask !== undefined) await recycleTask;
+      if (closed) throw new Error("SQL executor is closed");
       if (options.signal?.aborted) throw options.signal.reason;
 
-      const pending = sql.unsafe<T[]>(text, [
+      const queryClient = sql;
+      const pending = queryClient.unsafe<T[]>(text, [
         ...parameters,
       ] as postgres.ParameterOrJSON<never>[]);
       let cancellationCleanup: Promise<void> | undefined;
@@ -46,20 +78,30 @@ export function createPostgresExecutor(
         rejectAborted(
           options.signal?.reason ?? new Error("SQL query was aborted"),
         );
-        cancellationCleanup = new Promise<void>((resolveCleanup) => {
-          let settled = false;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeout);
-            resolveCleanup();
-          };
-          const timeout = setTimeout(() => {
-            void sql.end({ timeout: 0 }).catch(() => undefined);
-            finish();
-          }, CANCELLATION_SETTLEMENT_GRACE_MS);
-          void pending.then(finish, finish);
-        });
+        cancellationCleanup = new Promise<void>(
+          (resolveCleanup, rejectCleanup) => {
+            let settled = false;
+            let forced = false;
+            const finish = (error?: unknown) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeout);
+              if (error === undefined) resolveCleanup();
+              else rejectCleanup(error);
+            };
+            const timeout = setTimeout(() => {
+              forced = true;
+              void recycleClient(queryClient).then(
+                () => finish(),
+                (error: unknown) => finish(error),
+              );
+            }, CANCELLATION_SETTLEMENT_GRACE_MS);
+            const finishNormally = () => {
+              if (!forced) finish();
+            };
+            void pending.then(finishNormally, finishNormally);
+          },
+        );
       };
       options.signal?.addEventListener("abort", onAbort, { once: true });
       try {
@@ -70,7 +112,12 @@ export function createPostgresExecutor(
       }
     },
     async close(): Promise<void> {
-      await sql.end();
+      closed = true;
+      await recycleTask;
+      if (!activeClientEnded) {
+        await sql.end();
+        activeClientEnded = true;
+      }
     },
   };
 }
