@@ -9,10 +9,7 @@ import {
   type Team,
 } from "@agent-os/domain";
 import { FakeRuntime } from "@agent-os/model-runtime";
-import {
-  RunVersionConflictError,
-  type QueueItem,
-} from "@agent-os/persistence";
+import { RunVersionConflictError, type QueueItem } from "@agent-os/persistence";
 
 import {
   executeClaimedRun,

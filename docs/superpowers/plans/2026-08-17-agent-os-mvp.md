@@ -60,6 +60,7 @@ tests/e2e/                    Playwright product workflows
 ### Task 1: Workspace Foundation and Run State Machine
 
 **Files:**
+
 - Create: `package.json`
 - Create: `tsconfig.base.json`
 - Create: `vitest.workspace.ts`
@@ -70,6 +71,7 @@ tests/e2e/                    Playwright product workflows
 - Test: `packages/domain/src/run.test.ts`
 
 **Interfaces:**
+
 - Produces: `RunStatus`, `RunAction`, `RunState`, `transitionRun(state, action): RunState`.
 - Produces: terminal-state and active-state predicates used by worker and UI tasks.
 
@@ -91,10 +93,9 @@ describe("transitionRun", () => {
   });
 
   it("rejects an invalid transition", () => {
-    expect(() => transitionRun(
-      { status: "queued", version: 2 },
-      { type: "COMPLETE" },
-    )).toThrow("Cannot COMPLETE from queued");
+    expect(() =>
+      transitionRun({ status: "queued", version: 2 }, { type: "COMPLETE" }),
+    ).toThrow("Cannot COMPLETE from queued");
   });
 });
 ```
@@ -108,28 +109,56 @@ Expected: FAIL because `./run` does not exist.
 
 ```ts
 export type RunStatus =
-  | "queued" | "planning" | "ready" | "running" | "synthesizing"
-  | "pause_requested" | "paused" | "cancel_requested"
-  | "waiting_for_approval" | "completed" | "failed" | "cancelled";
+  | "queued"
+  | "planning"
+  | "ready"
+  | "running"
+  | "synthesizing"
+  | "pause_requested"
+  | "paused"
+  | "cancel_requested"
+  | "waiting_for_approval"
+  | "completed"
+  | "failed"
+  | "cancelled";
 
 export type RunAction =
-  | { type: "START_PLANNING" } | { type: "PLAN_READY" }
-  | { type: "START_RUNNING" } | { type: "START_SYNTHESIS" }
-  | { type: "REQUEST_PAUSE" } | { type: "PAUSE" } | { type: "RESUME" }
-  | { type: "REQUEST_CANCEL" } | { type: "CANCEL" }
-  | { type: "REQUEST_APPROVAL" } | { type: "APPROVE" }
-  | { type: "COMPLETE" } | { type: "FAIL" };
+  | { type: "START_PLANNING" }
+  | { type: "PLAN_READY" }
+  | { type: "START_RUNNING" }
+  | { type: "START_SYNTHESIS" }
+  | { type: "REQUEST_PAUSE" }
+  | { type: "PAUSE" }
+  | { type: "RESUME" }
+  | { type: "REQUEST_CANCEL" }
+  | { type: "CANCEL" }
+  | { type: "REQUEST_APPROVAL" }
+  | { type: "APPROVE" }
+  | { type: "COMPLETE" }
+  | { type: "FAIL" };
 
 export type RunState = { status: RunStatus; version: number };
 
 const transitions: Record<RunAction["type"], readonly RunStatus[]> = {
-  START_PLANNING: ["queued"], PLAN_READY: ["planning"], START_RUNNING: ["ready"],
-  START_SYNTHESIS: ["running"], REQUEST_PAUSE: ["planning", "ready", "running"],
-  PAUSE: ["pause_requested"], RESUME: ["paused"],
+  START_PLANNING: ["queued"],
+  PLAN_READY: ["planning"],
+  START_RUNNING: ["ready"],
+  START_SYNTHESIS: ["running"],
+  REQUEST_PAUSE: ["planning", "ready", "running"],
+  PAUSE: ["pause_requested"],
+  RESUME: ["paused"],
   REQUEST_CANCEL: ["queued", "planning", "ready", "running", "paused"],
-  CANCEL: ["cancel_requested"], REQUEST_APPROVAL: ["planning", "running"],
-  APPROVE: ["waiting_for_approval"], COMPLETE: ["synthesizing"],
-  FAIL: ["planning", "ready", "running", "synthesizing", "waiting_for_approval"],
+  CANCEL: ["cancel_requested"],
+  REQUEST_APPROVAL: ["planning", "running"],
+  APPROVE: ["waiting_for_approval"],
+  COMPLETE: ["synthesizing"],
+  FAIL: [
+    "planning",
+    "ready",
+    "running",
+    "synthesizing",
+    "waiting_for_approval",
+  ],
 };
 ```
 
@@ -152,6 +181,7 @@ git commit -m "feat: add run state machine foundation"
 ### Task 2: Agent, Skill, Team, and Immutable Snapshot Domain
 
 **Files:**
+
 - Create: `packages/domain/src/agent.ts`
 - Create: `packages/domain/src/team.ts`
 - Create: `packages/domain/src/snapshot.ts`
@@ -160,6 +190,7 @@ git commit -m "feat: add run state machine foundation"
 - Test: `packages/domain/src/snapshot.test.ts`
 
 **Interfaces:**
+
 - Consumes: no infrastructure; uses Zod schemas only.
 - Produces: `Agent`, `Skill`, `Team`, `TeamMember`, `RunSnapshot` schemas and inferred types.
 - Produces: `validateTeam(team, agents): Team` and `createRunSnapshot(input): Readonly<RunSnapshot>`.
@@ -207,11 +238,13 @@ git commit -m "feat: model dynamic agents and teams"
 ### Task 3: Token-Budgeted Memory Retrieval
 
 **Files:**
+
 - Create: `packages/domain/src/memory.ts`
 - Modify: `packages/domain/src/index.ts`
 - Test: `packages/domain/src/memory.test.ts`
 
 **Interfaces:**
+
 - Produces: `MemoryItem`, `RetrievalRequest`, `RetrievalResult`.
 - Produces: `calculateMemoryBudget(plannedInputTokens, percent): number`.
 - Produces: `selectMemories(items, request): RetrievalResult`.
@@ -264,6 +297,7 @@ git commit -m "feat: add token-budgeted memory retrieval"
 ### Task 4: Supabase Schema, RLS, Queue Leasing, and Database Tests
 
 **Files:**
+
 - Create: `supabase/config.toml`
 - Create: `supabase/migrations/202608170001_initial_agent_os.sql`
 - Create: `supabase/tests/agent_os_schema.test.sql`
@@ -275,6 +309,7 @@ git commit -m "feat: add token-budgeted memory retrieval"
 - Create: `packages/persistence/src/index.ts`
 
 **Interfaces:**
+
 - Consumes: IDs, snapshots, Run statuses, and memory records from `@agent-os/domain`.
 - Produces: `AgentRepository`, `TeamRepository`, `RunRepository`, `MemoryRepository`, and `QueueRepository` ports.
 - Produces SQL functions: `claim_queue_item(worker_id text, lease_seconds int)` and `transition_run(run_id uuid, expected_version int, next_status text, event jsonb)`.
@@ -309,6 +344,7 @@ git commit -m "feat: add durable Agent OS schema"
 ### Task 5: Persistence Adapters and Durable Orchestrator with Fake Runtime
 
 **Files:**
+
 - Create: `packages/model-runtime/package.json`
 - Create: `packages/model-runtime/src/model-runtime.ts`
 - Create: `packages/model-runtime/src/fake-runtime.ts`
@@ -323,6 +359,7 @@ git commit -m "feat: add durable Agent OS schema"
 - Test: `apps/worker/src/execute-run.test.ts`
 
 **Interfaces:**
+
 - Produces: `ModelRuntime.generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>>`.
 - Produces: `planRun`, `executeNextStep`, and `synthesizeRun` orchestration functions.
 - Produces: `executeClaimedRun(dependencies, queueItem): Promise<void>`.
@@ -357,12 +394,14 @@ git commit -m "feat: orchestrate durable sequential runs"
 ### Task 6: OpenAI Runtime Adapter
 
 **Files:**
+
 - Create: `packages/model-runtime/src/openai-runtime.ts`
 - Create: `packages/model-runtime/src/errors.ts`
 - Modify: `packages/model-runtime/src/index.ts`
 - Test: `packages/model-runtime/src/openai-runtime.test.ts`
 
 **Interfaces:**
+
 - Consumes: `ModelRuntime`, `GenerateRequest<T>`, Zod response schema, and abort signal.
 - Produces: `OpenAIRuntime` with structured generation, usage normalization, cancellation, and retry classification.
 
@@ -396,6 +435,7 @@ git commit -m "feat: add OpenAI model runtime"
 ### Task 7: Next.js Control Plane for Agents, Skills, and Teams
 
 **Files:**
+
 - Create: `apps/web/` using Next.js App Router with TypeScript and Tailwind.
 - Create: `apps/web/src/lib/supabase/server.ts`
 - Create: `apps/web/src/lib/auth.ts`
@@ -409,6 +449,7 @@ git commit -m "feat: add OpenAI model runtime"
 - Test: `apps/web/src/features/teams/team-form.test.tsx`
 
 **Interfaces:**
+
 - Consumes: domain schemas and persistence ports.
 - Produces: owner-scoped Server Actions for create, edit, duplicate, archive, and restore.
 - Produces accessible Agent, Skill, and Team builders.
@@ -443,6 +484,7 @@ git commit -m "feat: add agent and team builders"
 ### Task 8: Task Submission, Run Timeline, and Controls
 
 **Files:**
+
 - Create: `apps/web/src/features/tasks/task-form.tsx`
 - Create: `apps/web/src/features/tasks/actions.ts`
 - Create: `apps/web/src/features/runs/run-timeline.tsx`
@@ -455,6 +497,7 @@ git commit -m "feat: add agent and team builders"
 - Test: `tests/e2e/run-workflow.spec.ts`
 
 **Interfaces:**
+
 - Consumes: Run repository, immutable snapshot creator, queue repository, and Realtime/event stream.
 - Produces: task creation and Run controls with optimistic-version checks.
 
@@ -488,6 +531,7 @@ git commit -m "feat: add durable run experience"
 ### Task 9: Explicit Memory Saving and Retrieval Audit
 
 **Files:**
+
 - Create: `packages/persistence/src/supabase/memory-repository.ts`
 - Create: `apps/web/src/features/memory/save-memory-dialog.tsx`
 - Create: `apps/web/src/features/memory/memory-list.tsx`
@@ -498,6 +542,7 @@ git commit -m "feat: add durable run experience"
 - Test: `tests/e2e/memory-workflow.spec.ts`
 
 **Interfaces:**
+
 - Consumes: `selectMemories`, Memory repository, Run events, and usage records.
 - Produces: explicit save flow and persisted `RetrievalLog` for every model request.
 
@@ -531,6 +576,7 @@ git commit -m "feat: add explicit token-efficient memory"
 ### Task 10: Recovery, Security, and Deployment Readiness
 
 **Files:**
+
 - Create: `apps/worker/src/recovery.ts`
 - Create: `apps/worker/src/redact.ts`
 - Create: `apps/worker/src/recovery.test.ts`
@@ -543,6 +589,7 @@ git commit -m "feat: add explicit token-efficient memory"
 - Test: `tests/e2e/recovery-workflow.spec.ts`
 
 **Interfaces:**
+
 - Consumes: durable queue, Run transitions, event stream, usage records, and OpenAI adapter.
 - Produces: expired-lease recovery, secret-safe diagnostics, CI, and deployment documentation.
 

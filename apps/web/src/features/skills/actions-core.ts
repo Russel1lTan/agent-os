@@ -1,4 +1,10 @@
-import { IdSchema, SkillDefinitionInputSchema, SkillSchema, type Skill, type SkillDefinitionInput } from "@agent-os/domain";
+import {
+  IdSchema,
+  SkillDefinitionInputSchema,
+  SkillSchema,
+  type Skill,
+  type SkillDefinitionInput,
+} from "@agent-os/domain";
 
 import type { SkillDefinitionRepository } from "@/lib/definition-repositories";
 import {
@@ -39,10 +45,14 @@ export function createSkillMutations(dependencies: Dependencies) {
     return dependencies.repository.findById(ownerId, id.data);
   }
 
-  async function saveForm(formData: FormData, source?: Skill): Promise<DefinitionActionState> {
+  async function saveForm(
+    formData: FormData,
+    source?: Skill,
+  ): Promise<DefinitionActionState> {
     const input = parse(formData);
     if (!input.success) return validationState(input.error);
-    const ownerId = source?.ownerId ?? IdSchema.parse(await dependencies.getOwnerId());
+    const ownerId =
+      source?.ownerId ?? IdSchema.parse(await dependencies.getOwnerId());
     await dependencies.repository.save(
       toSkill(input.data, {
         id: source?.id ?? dependencies.createId(),
@@ -59,7 +69,9 @@ export function createSkillMutations(dependencies: Dependencies) {
     create: (formData: FormData) => saveForm(formData),
     async update(formData: FormData) {
       const source = await findOwned(String(formData.get("id") ?? ""));
-      return source ? saveForm(formData, source) : failureState("Skill not found");
+      return source
+        ? saveForm(formData, source)
+        : failureState("Skill not found");
     },
     async duplicate(id: string) {
       const source = await findOwned(id);
@@ -80,7 +92,11 @@ export function createSkillMutations(dependencies: Dependencies) {
       const source = await findOwned(id);
       if (!source) return failureState("Skill not found");
       await dependencies.repository.save(
-        SkillSchema.parse({ ...source, version: source.version + 1, archivedAt: dependencies.now() }),
+        SkillSchema.parse({
+          ...source,
+          version: source.version + 1,
+          archivedAt: dependencies.now(),
+        }),
         source.version,
       );
       return SUCCESS_ACTION_STATE;
@@ -89,7 +105,11 @@ export function createSkillMutations(dependencies: Dependencies) {
       const source = await findOwned(id);
       if (!source) return failureState("Skill not found");
       await dependencies.repository.save(
-        SkillSchema.parse({ ...source, version: source.version + 1, archivedAt: null }),
+        SkillSchema.parse({
+          ...source,
+          version: source.version + 1,
+          archivedAt: null,
+        }),
         source.version,
       );
       return SUCCESS_ACTION_STATE;

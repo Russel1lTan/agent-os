@@ -12,10 +12,7 @@ const FOREIGN_OWNER_ID = "10000000-0000-4000-8000-000000000002";
 const TEAM_ID = "30000000-0000-4000-8000-000000000001";
 const OTHER_TEAM_ID = "30000000-0000-4000-8000-000000000002";
 
-function memory(
-  id: string,
-  overrides: Partial<MemoryItem> = {},
-): MemoryItem {
+function memory(id: string, overrides: Partial<MemoryItem> = {}): MemoryItem {
   return {
     id,
     ownerId: OWNER_ID,
@@ -45,8 +42,11 @@ describe("calculateMemoryBudget", () => {
 
 describe("estimateMemoryTokens", () => {
   it("uses a conservative UTF-8 byte bound for CJK, URLs, and punctuation without whitespace", () => {
-    const serialized = "Selected memory:\n- https://例え.テスト/very-long-path?x=1&y=2\n- 連続した日本語の記憶";
-    expect(estimateMemoryTokens(serialized)).toBe(new TextEncoder().encode(serialized).length);
+    const serialized =
+      "Selected memory:\n- https://例え.テスト/very-long-path?x=1&y=2\n- 連続した日本語の記憶";
+    expect(estimateMemoryTokens(serialized)).toBe(
+      new TextEncoder().encode(serialized).length,
+    );
   });
 });
 

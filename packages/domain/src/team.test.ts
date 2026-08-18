@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  validateTeam,
-  type Agent,
-  type Team,
-} from "./index.js";
+import { validateTeam, type Agent, type Team } from "./index.js";
 
 const OWNER_ID = "10000000-0000-4000-8000-000000000001";
 const COORDINATOR_ID = "20000000-0000-4000-8000-000000000001";

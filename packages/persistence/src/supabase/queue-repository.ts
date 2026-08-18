@@ -69,10 +69,11 @@ export class SupabaseQueueRepository implements QueueRepository {
     try {
       const rows = await this.executor.query<{
         lease_expires_at: string | Date;
-      }>(
-        "select private.renew_queue_item($1, $2, $3) as lease_expires_at",
-        [queueItemId, leaseToken, leaseSeconds],
-      );
+      }>("select private.renew_queue_item($1, $2, $3) as lease_expires_at", [
+        queueItemId,
+        leaseToken,
+        leaseSeconds,
+      ]);
       const leaseExpiresAt = rows[0]?.lease_expires_at;
       if (leaseExpiresAt === undefined) {
         throw new Error("Lease renewal returned no deadline");

@@ -16,17 +16,40 @@ type DefinitionListProps = {
   items: DefinitionItem[];
   basePath: string;
   archived: boolean;
-  duplicateAction: (state: DefinitionActionState, formData: FormData) => Promise<DefinitionActionState>;
-  statusAction: (state: DefinitionActionState, formData: FormData) => Promise<DefinitionActionState>;
+  duplicateAction: (
+    state: DefinitionActionState,
+    formData: FormData,
+  ) => Promise<DefinitionActionState>;
+  statusAction: (
+    state: DefinitionActionState,
+    formData: FormData,
+  ) => Promise<DefinitionActionState>;
 };
 
-function RowAction({ action, id, label }: { action: DefinitionListProps["statusAction"]; id: string; label: string }) {
-  const [state, formAction, pending] = useActionState(action, EMPTY_ACTION_STATE);
+function RowAction({
+  action,
+  id,
+  label,
+}: {
+  action: DefinitionListProps["statusAction"];
+  id: string;
+  label: string;
+}) {
+  const [state, formAction, pending] = useActionState(
+    action,
+    EMPTY_ACTION_STATE,
+  );
   return (
     <form action={formAction}>
       <input name="id" type="hidden" value={id} />
-      <button disabled={pending} type="submit">{pending ? "Working…" : label}</button>
-      {state.formError ? <span className="row-action-error" role="status">{state.formError}</span> : null}
+      <button disabled={pending} type="submit">
+        {pending ? "Working…" : label}
+      </button>
+      {state.formError ? (
+        <span className="row-action-error" role="status">
+          {state.formError}
+        </span>
+      ) : null}
     </form>
   );
 }
@@ -60,11 +83,17 @@ export function DefinitionList({
             <span>{item.description || "No description"}</span>
           </div>
           <div className="row-actions">
-            {!archived ? <Link href={`${basePath}?edit=${item.id}`}>Edit</Link> : null}
+            {!archived ? (
+              <Link href={`${basePath}?edit=${item.id}`}>Edit</Link>
+            ) : null}
             {!archived ? (
               <RowAction action={duplicateAction} id={item.id} label="Copy" />
             ) : null}
-            <RowAction action={statusAction} id={item.id} label={archived ? "Restore" : "Archive"} />
+            <RowAction
+              action={statusAction}
+              id={item.id}
+              label={archived ? "Restore" : "Archive"}
+            />
           </div>
         </article>
       ))}

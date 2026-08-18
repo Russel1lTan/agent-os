@@ -38,7 +38,8 @@ class InMemoryAgentRepository implements AgentDefinitionRepository {
   readonly records = new Map<string, Agent>();
 
   constructor(seed: Agent[]) {
-    for (const record of seed) this.records.set(record.id, structuredClone(record));
+    for (const record of seed)
+      this.records.set(record.id, structuredClone(record));
   }
 
   async findById(ownerId: string, id: string) {

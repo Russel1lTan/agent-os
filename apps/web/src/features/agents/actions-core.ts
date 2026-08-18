@@ -160,7 +160,11 @@ export function createAgentMutations(dependencies: AgentMutationDependencies) {
       if (!source) return NOT_FOUND;
 
       await dependencies.repository.save(
-        AgentSchema.parse({ ...source, version: source.version + 1, archivedAt: dependencies.now() }),
+        AgentSchema.parse({
+          ...source,
+          version: source.version + 1,
+          archivedAt: dependencies.now(),
+        }),
         source.version,
       );
       return SUCCESS;
@@ -171,7 +175,11 @@ export function createAgentMutations(dependencies: AgentMutationDependencies) {
       if (!source) return NOT_FOUND;
 
       await dependencies.repository.save(
-        AgentSchema.parse({ ...source, version: source.version + 1, archivedAt: null }),
+        AgentSchema.parse({
+          ...source,
+          version: source.version + 1,
+          archivedAt: null,
+        }),
         source.version,
       );
       return SUCCESS;

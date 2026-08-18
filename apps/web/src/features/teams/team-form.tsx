@@ -47,7 +47,9 @@ export function TeamForm({
   const [members, setMembers] = useState<EditableMember[]>(() =>
     agents
       .map((agent) => {
-        const member = initial?.members.find((candidate) => candidate.agentId === agent.id);
+        const member = initial?.members.find(
+          (candidate) => candidate.agentId === agent.id,
+        );
         return {
           ...agent,
           selected: Boolean(member),
@@ -111,19 +113,53 @@ export function TeamForm({
       {initial ? <input name="id" type="hidden" value={initial.id} /> : null}
       <div className="field-group">
         <label htmlFor="team-name">Name</label>
-        <input aria-describedby={actionState.fieldErrors.name ? "team-name-error" : undefined} aria-invalid={Boolean(actionState.fieldErrors.name)} defaultValue={initial?.name} id="team-name" name="name" required />
-        {actionState.fieldErrors.name?.[0] ? <p className="field-error" id="team-name-error">{actionState.fieldErrors.name[0]}</p> : null}
+        <input
+          aria-describedby={
+            actionState.fieldErrors.name ? "team-name-error" : undefined
+          }
+          aria-invalid={Boolean(actionState.fieldErrors.name)}
+          defaultValue={initial?.name}
+          id="team-name"
+          name="name"
+          required
+        />
+        {actionState.fieldErrors.name?.[0] ? (
+          <p className="field-error" id="team-name-error">
+            {actionState.fieldErrors.name[0]}
+          </p>
+        ) : null}
       </div>
 
       <div className="field-group">
         <label htmlFor="team-description">Description</label>
-        <textarea defaultValue={initial?.description} id="team-description" name="description" rows={3} />
+        <textarea
+          defaultValue={initial?.description}
+          id="team-description"
+          name="description"
+          rows={3}
+        />
       </div>
 
       <div className="field-group">
         <label htmlFor="team-instructions">Team instructions</label>
-        <textarea aria-describedby={actionState.fieldErrors.instructions ? "team-instructions-error" : undefined} aria-invalid={Boolean(actionState.fieldErrors.instructions)} defaultValue={initial?.instructions} id="team-instructions" name="instructions" required rows={5} />
-        {actionState.fieldErrors.instructions?.[0] ? <p className="field-error" id="team-instructions-error">{actionState.fieldErrors.instructions[0]}</p> : null}
+        <textarea
+          aria-describedby={
+            actionState.fieldErrors.instructions
+              ? "team-instructions-error"
+              : undefined
+          }
+          aria-invalid={Boolean(actionState.fieldErrors.instructions)}
+          defaultValue={initial?.instructions}
+          id="team-instructions"
+          name="instructions"
+          required
+          rows={5}
+        />
+        {actionState.fieldErrors.instructions?.[0] ? (
+          <p className="field-error" id="team-instructions-error">
+            {actionState.fieldErrors.instructions[0]}
+          </p>
+        ) : null}
       </div>
 
       <fieldset className="member-builder">
@@ -193,7 +229,11 @@ export function TeamForm({
           </div>
         ))}
       </fieldset>
-      {actionState.fieldErrors.members?.[0] ? <p className="field-error" id="team-members-error">{actionState.fieldErrors.members[0]}</p> : null}
+      {actionState.fieldErrors.members?.[0] ? (
+        <p className="field-error" id="team-members-error">
+          {actionState.fieldErrors.members[0]}
+        </p>
+      ) : null}
 
       <div className="field-group">
         <label htmlFor="team-coordinator">Coordinator</label>
@@ -222,7 +262,11 @@ export function TeamForm({
         <label htmlFor="team-memory-budget">Memory budget</label>
         <div>
           <input
-            aria-describedby={actionState.fieldErrors.memoryBudgetPercent ? "team-budget-error" : undefined}
+            aria-describedby={
+              actionState.fieldErrors.memoryBudgetPercent
+                ? "team-budget-error"
+                : undefined
+            }
             aria-invalid={Boolean(actionState.fieldErrors.memoryBudgetPercent)}
             defaultValue={initial?.memoryBudgetPercent ?? 15}
             id="team-memory-budget"
@@ -233,14 +277,20 @@ export function TeamForm({
           />
           <span>% of input tokens</span>
         </div>
-        {actionState.fieldErrors.memoryBudgetPercent?.[0] ? <p className="field-error" id="team-budget-error">{actionState.fieldErrors.memoryBudgetPercent[0]}</p> : null}
+        {actionState.fieldErrors.memoryBudgetPercent?.[0] ? (
+          <p className="field-error" id="team-budget-error">
+            {actionState.fieldErrors.memoryBudgetPercent[0]}
+          </p>
+        ) : null}
         <p className="field-hint">
           15% keeps most of the context window available for the task.
         </p>
       </div>
 
       <input name="members" type="hidden" value={serializedMembers} />
-      {actionState.formError ? <p className="form-error">{actionState.formError}</p> : null}
+      {actionState.formError ? (
+        <p className="form-error">{actionState.formError}</p>
+      ) : null}
       <button className="primary-button" disabled={pending} type="submit">
         {pending ? "Saving…" : initial ? "Update team" : "Save team"}
       </button>

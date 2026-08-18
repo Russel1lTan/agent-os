@@ -5,10 +5,7 @@ import type {
   ResponseCreateParamsNonStreaming,
 } from "openai/resources/responses/responses";
 
-import {
-  RuntimeError,
-  classifyOpenAIError,
-} from "./errors.js";
+import { RuntimeError, classifyOpenAIError } from "./errors.js";
 import type {
   GenerateRequest,
   GenerateResult,
@@ -38,10 +35,7 @@ function emptyUsage(): ModelUsage {
   };
 }
 
-function addUsage(
-  total: ModelUsage,
-  response: OpenAIResponse,
-): ModelUsage {
+function addUsage(total: ModelUsage, response: OpenAIResponse): ModelUsage {
   const usage = response.usage;
   if (usage === undefined) {
     return total;
@@ -75,17 +69,16 @@ function invalidRuntimeParameter(parameter: "temperature" | "maxOutputTokens") {
 
 function validateRuntimeParameters(request: GenerateRequest<unknown>): void {
   if (
-    request.temperature !== undefined
-    && (!Number.isFinite(request.temperature)
-      || request.temperature < 0
-      || request.temperature > 2)
+    request.temperature !== undefined &&
+    (!Number.isFinite(request.temperature) ||
+      request.temperature < 0 ||
+      request.temperature > 2)
   ) {
     throw invalidRuntimeParameter("temperature");
   }
   if (
-    request.maxOutputTokens !== undefined
-    && (!Number.isInteger(request.maxOutputTokens)
-      || request.maxOutputTokens <= 0)
+    request.maxOutputTokens !== undefined &&
+    (!Number.isInteger(request.maxOutputTokens) || request.maxOutputTokens <= 0)
   ) {
     throw invalidRuntimeParameter("maxOutputTokens");
   }
@@ -94,9 +87,11 @@ function validateRuntimeParameters(request: GenerateRequest<unknown>): void {
 function supportsTemperature(model: string): boolean {
   const normalized = model.toLocaleLowerCase();
   return !(
-    /^o(?:1|3|4)(?:-|$)/u.test(normalized)
-    || /^gpt-5(?:$|-(?:mini|nano)(?:$|-\d{4}-\d{2}-\d{2}$)|-\d{4}-\d{2}-\d{2}$)/u.test(normalized)
-    || normalized.endsWith("-pro")
+    /^o(?:1|3|4)(?:-|$)/u.test(normalized) ||
+    /^gpt-5(?:$|-(?:mini|nano)(?:$|-\d{4}-\d{2}-\d{2}$)|-\d{4}-\d{2}-\d{2}$)/u.test(
+      normalized,
+    ) ||
+    normalized.endsWith("-pro")
   );
 }
 
@@ -108,13 +103,16 @@ export class OpenAIRuntime implements ModelRuntime {
     let usage = emptyUsage();
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const repairMessage = attempt === 0
-        ? []
-        : [{
-            role: "user" as const,
-            content:
-              "The previous result did not match the required schema. Return a corrected result only.",
-          }];
+      const repairMessage =
+        attempt === 0
+          ? []
+          : [
+              {
+                role: "user" as const,
+                content:
+                  "The previous result did not match the required schema. Return a corrected result only.",
+              },
+            ];
       let response: OpenAIResponse;
 
       try {
@@ -124,8 +122,8 @@ export class OpenAIRuntime implements ModelRuntime {
             ...(request.maxOutputTokens === undefined
               ? {}
               : { max_output_tokens: request.maxOutputTokens }),
-            ...(request.temperature === undefined
-              || !supportsTemperature(request.model)
+            ...(request.temperature === undefined ||
+            !supportsTemperature(request.model)
               ? {}
               : { temperature: request.temperature }),
             input: [...request.messages, ...repairMessage],
@@ -151,10 +149,11 @@ export class OpenAIRuntime implements ModelRuntime {
       const attemptUsage = usageFor(response);
       usage = addUsage(usage, response);
       if (
-        response.incomplete_details?.reason === "content_filter"
-        || response.output.some(
-          (item) => item.type === "message"
-            && item.content.some((part) => part.type === "refusal"),
+        response.incomplete_details?.reason === "content_filter" ||
+        response.output.some(
+          (item) =>
+            item.type === "message" &&
+            item.content.some((part) => part.type === "refusal"),
         )
       ) {
         await emitAttempt(request, {

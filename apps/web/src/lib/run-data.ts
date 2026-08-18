@@ -438,8 +438,7 @@ export async function completeDemoRun(
   runId: string,
   mode: "normal" | "recovery" = "normal",
 ) {
-  if (!isDemoMode())
-    throw new Error("Not found");
+  if (!isDemoMode()) throw new Error("Not found");
   const run = demoRuns.get(runId);
   if (!run) throw new Error("Run not found");
   const coordinator: Agent = {

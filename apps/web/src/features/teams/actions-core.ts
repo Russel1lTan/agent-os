@@ -42,13 +42,18 @@ export function createTeamMutations(dependencies: Dependencies) {
   }
   async function findOwned(idInput: string) {
     const id = IdSchema.safeParse(idInput);
-    return id.success ? dependencies.repository.findById(await ownerId(), id.data) : null;
+    return id.success
+      ? dependencies.repository.findById(await ownerId(), id.data)
+      : null;
   }
   async function validateAgainstActiveAgents(team: Team) {
     const agents = await dependencies.agentRepository.list(team.ownerId, false);
     validateTeam(team, agents);
   }
-  async function saveForm(formData: FormData, source?: Team): Promise<DefinitionActionState> {
+  async function saveForm(
+    formData: FormData,
+    source?: Team,
+  ): Promise<DefinitionActionState> {
     const input = parse(formData);
     if (!input.success) return validationState(input.error);
     const owner = source?.ownerId ?? (await ownerId());
@@ -62,9 +67,14 @@ export function createTeamMutations(dependencies: Dependencies) {
     try {
       await validateAgainstActiveAgents(team);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Team is invalid";
+      const message =
+        error instanceof Error ? error.message : "Team is invalid";
       if (message === "Coordinator must be an eligible team member") {
-        return { ok: false, fieldErrors: { coordinatorAgentId: [message] }, formError: null };
+        return {
+          ok: false,
+          fieldErrors: { coordinatorAgentId: [message] },
+          formError: null,
+        };
       }
       return failureState(message);
     }
@@ -76,16 +86,26 @@ export function createTeamMutations(dependencies: Dependencies) {
     create: (formData: FormData) => saveForm(formData),
     async update(formData: FormData) {
       const source = await findOwned(String(formData.get("id") ?? ""));
-      return source ? saveForm(formData, source) : failureState("Team not found");
+      return source
+        ? saveForm(formData, source)
+        : failureState("Team not found");
     },
     async duplicate(id: string) {
       const source = await findOwned(id);
       if (!source) return failureState("Team not found");
-      const copy = TeamSchema.parse({ ...source, id: dependencies.createId(), name: `${source.name} Copy`, version: 1, archivedAt: null });
+      const copy = TeamSchema.parse({
+        ...source,
+        id: dependencies.createId(),
+        name: `${source.name} Copy`,
+        version: 1,
+        archivedAt: null,
+      });
       try {
         await validateAgainstActiveAgents(copy);
       } catch (error) {
-        return failureState(error instanceof Error ? error.message : "Team is invalid");
+        return failureState(
+          error instanceof Error ? error.message : "Team is invalid",
+        );
       }
       await dependencies.repository.save(copy, null);
       return SUCCESS_ACTION_STATE;
@@ -93,13 +113,27 @@ export function createTeamMutations(dependencies: Dependencies) {
     async archive(id: string) {
       const source = await findOwned(id);
       if (!source) return failureState("Team not found");
-      await dependencies.repository.save(TeamSchema.parse({ ...source, version: source.version + 1, archivedAt: dependencies.now() }), source.version);
+      await dependencies.repository.save(
+        TeamSchema.parse({
+          ...source,
+          version: source.version + 1,
+          archivedAt: dependencies.now(),
+        }),
+        source.version,
+      );
       return SUCCESS_ACTION_STATE;
     },
     async restore(id: string) {
       const source = await findOwned(id);
       if (!source) return failureState("Team not found");
-      await dependencies.repository.save(TeamSchema.parse({ ...source, version: source.version + 1, archivedAt: null }), source.version);
+      await dependencies.repository.save(
+        TeamSchema.parse({
+          ...source,
+          version: source.version + 1,
+          archivedAt: null,
+        }),
+        source.version,
+      );
       return SUCCESS_ACTION_STATE;
     },
   };

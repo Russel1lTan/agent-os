@@ -1,10 +1,6 @@
 import { z } from "zod";
 
-import {
-  AgentSkillLinkSchema,
-  IdSchema,
-  MemoryScopeSchema,
-} from "./agent.js";
+import { AgentSkillLinkSchema, IdSchema, MemoryScopeSchema } from "./agent.js";
 import { TeamMemberSchema } from "./team.js";
 
 export const AgentDefinitionInputSchema = z.object({
@@ -17,7 +13,12 @@ export const AgentDefinitionInputSchema = z.object({
   maxOutputTokens: z.coerce.number().int().positive(),
   memoryBudgetPercent: z.coerce.number().int().min(0).max(50),
   allowedScopes: z.string().transform((value, context) => {
-    const result = z.array(MemoryScopeSchema).safeParse(value.split(",").map((scope) => scope.trim()).filter(Boolean));
+    const result = z.array(MemoryScopeSchema).safeParse(
+      value
+        .split(",")
+        .map((scope) => scope.trim())
+        .filter(Boolean),
+    );
     if (result.success) return result.data;
     context.addIssue({ code: "custom", message: "Choose valid memory scopes" });
     return z.NEVER;
@@ -39,7 +40,12 @@ export const SkillDefinitionInputSchema = z.object({
   description: z.string().trim(),
   instructions: z.string().trim().min(1, "Enter skill instructions"),
   tags: z.string().transform((value) => [
-    ...new Set(value.split(",").map((tag) => tag.trim().toLowerCase()).filter(Boolean)),
+    ...new Set(
+      value
+        .split(",")
+        .map((tag) => tag.trim().toLowerCase())
+        .filter(Boolean),
+    ),
   ]),
 });
 
@@ -51,11 +57,21 @@ export const TeamDefinitionInputSchema = z.object({
   memoryBudgetPercent: z.coerce.number().int().min(0).max(50),
   members: z.string().transform((value, context) => {
     try {
-      const result = z.array(TeamMemberSchema).min(1, "Choose at least one member").safeParse(JSON.parse(value));
-      if (result.success) return result.data.toSorted((left, right) => left.position - right.position);
-      for (const issue of result.error.issues) context.addIssue({ code: "custom", message: issue.message });
+      const result = z
+        .array(TeamMemberSchema)
+        .min(1, "Choose at least one member")
+        .safeParse(JSON.parse(value));
+      if (result.success)
+        return result.data.toSorted(
+          (left, right) => left.position - right.position,
+        );
+      for (const issue of result.error.issues)
+        context.addIssue({ code: "custom", message: issue.message });
     } catch {
-      context.addIssue({ code: "custom", message: "Choose valid team members" });
+      context.addIssue({
+        code: "custom",
+        message: "Choose valid team members",
+      });
     }
     return z.NEVER;
   }),

@@ -33,9 +33,10 @@ export function classifyOpenAIError(caught: unknown): RuntimeError {
     return caught;
   }
 
-  const error = caught !== null && typeof caught === "object"
-    ? caught as ProviderErrorShape
-    : {};
+  const error =
+    caught !== null && typeof caught === "object"
+      ? (caught as ProviderErrorShape)
+      : {};
   const name = typeof error.name === "string" ? error.name : "";
   const status = typeof error.status === "number" ? error.status : undefined;
   const providerCode = typeof error.code === "string" ? error.code : "";
@@ -44,9 +45,9 @@ export function classifyOpenAIError(caught: unknown): RuntimeError {
     return new RuntimeError("cancelled");
   }
   if (
-    name === "ContentFilterFinishReasonError"
-    || providerCode === "content_filter"
-    || status === 403
+    name === "ContentFilterFinishReasonError" ||
+    providerCode === "content_filter" ||
+    status === 403
   ) {
     return new RuntimeError("policy");
   }
@@ -57,16 +58,13 @@ export function classifyOpenAIError(caught: unknown): RuntimeError {
     return new RuntimeError("rate_limited");
   }
   if (
-    caught instanceof APIConnectionError
-    || status === 408
-    || status === 409
-    || (status !== undefined && status >= 500)
+    caught instanceof APIConnectionError ||
+    status === 408 ||
+    status === 409 ||
+    (status !== undefined && status >= 500)
   ) {
     return new RuntimeError("transient_network");
   }
   return new RuntimeError("invalid_request");
 }
-import {
-  APIConnectionError,
-  APIUserAbortError,
-} from "openai";
+import { APIConnectionError, APIUserAbortError } from "openai";

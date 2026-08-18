@@ -1,4 +1,9 @@
-import { AgentSchema, type Agent, type Skill, type Team } from "@agent-os/domain";
+import {
+  AgentSchema,
+  type Agent,
+  type Skill,
+  type Team,
+} from "@agent-os/domain";
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -14,16 +19,21 @@ const AGENT_ONE = "11111111-1111-4111-8111-111111111111";
 const AGENT_TWO = "22222222-2222-4222-8222-222222222222";
 const RECORD_ID = "33333333-3333-4333-8333-333333333333";
 
-class MemoryRepository<T extends { id: string; ownerId: string; archivedAt: string | null }> {
+class MemoryRepository<
+  T extends { id: string; ownerId: string; archivedAt: string | null },
+> {
   records = new Map<string, T>();
   async findById(ownerId: string, id: string) {
     const record = this.records.get(id);
     return record?.ownerId === ownerId ? structuredClone(record) : null;
   }
   async list(ownerId: string, archived: boolean) {
-    return [...this.records.values()].filter(
-      (record) => record.ownerId === ownerId && Boolean(record.archivedAt) === archived,
-    ).map((record) => structuredClone(record));
+    return [...this.records.values()]
+      .filter(
+        (record) =>
+          record.ownerId === ownerId && Boolean(record.archivedAt) === archived,
+      )
+      .map((record) => structuredClone(record));
   }
   async save(record: T) {
     this.records.set(record.id, structuredClone(record));
@@ -39,7 +49,12 @@ function availableAgent(id: string, name: string): Agent {
     avatar: null,
     description: "",
     systemPrompt: "Do the assigned work.",
-    model: { provider: "openai", model: "gpt-5.4-mini", temperature: 0.2, maxOutputTokens: 1000 },
+    model: {
+      provider: "openai",
+      model: "gpt-5.4-mini",
+      temperature: 0.2,
+      maxOutputTokens: 1000,
+    },
     memoryPolicy: { allowedScopes: ["team"], budgetPercent: 15 },
     skillLinks: [],
     archivedAt: null,
@@ -86,10 +101,23 @@ describe("skill and team mutations", () => {
     input.set("instructions", "Work in sequence.");
     input.set("memoryBudgetPercent", "15");
     input.set("coordinatorAgentId", AGENT_TWO);
-    input.set("members", JSON.stringify([
-      { agentId: AGENT_TWO, responsibility: "Write", position: 0, canReceiveDelegation: false },
-      { agentId: AGENT_ONE, responsibility: "Plan", position: 1, canReceiveDelegation: true },
-    ]));
+    input.set(
+      "members",
+      JSON.stringify([
+        {
+          agentId: AGENT_TWO,
+          responsibility: "Write",
+          position: 0,
+          canReceiveDelegation: false,
+        },
+        {
+          agentId: AGENT_ONE,
+          responsibility: "Plan",
+          position: 1,
+          canReceiveDelegation: true,
+        },
+      ]),
+    );
 
     const rejected = await mutations.create(input);
     expect(rejected.fieldErrors.coordinatorAgentId).toEqual([
@@ -98,9 +126,10 @@ describe("skill and team mutations", () => {
 
     input.set("coordinatorAgentId", AGENT_ONE);
     expect(await mutations.create(input)).toMatchObject({ ok: true });
-    expect(teamRepository.records.get(RECORD_ID)?.members.map((member) => member.agentId)).toEqual([
-      AGENT_TWO,
-      AGENT_ONE,
-    ]);
+    expect(
+      teamRepository.records
+        .get(RECORD_ID)
+        ?.members.map((member) => member.agentId),
+    ).toEqual([AGENT_TWO, AGENT_ONE]);
   });
 });

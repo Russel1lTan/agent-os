@@ -40,12 +40,14 @@ describe("MemoryList retrieval audit", () => {
       screen.getByRole("group", { name: "Retrieval details" }),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByText("Audit details"));
-    expect(screen.getByText("80000000-0000-4000-8000-000000000001")).toBeVisible();
-    expect(screen.getByText(/80000000-0000-4000-8000-000000000002/)).toHaveTextContent(
-      "irrelevant",
-    );
-    expect(screen.getByText(/80000000-0000-4000-8000-000000000003/)).toHaveTextContent(
-      "scope mismatch",
-    );
+    expect(
+      screen.getByText("80000000-0000-4000-8000-000000000001"),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/80000000-0000-4000-8000-000000000002/),
+    ).toHaveTextContent("irrelevant");
+    expect(
+      screen.getByText(/80000000-0000-4000-8000-000000000003/),
+    ).toHaveTextContent("scope mismatch");
   });
 });

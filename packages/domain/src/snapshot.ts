@@ -1,9 +1,4 @@
-import {
-  AgentSchema,
-  SkillSchema,
-  type Agent,
-  type Skill,
-} from "./agent.js";
+import { AgentSchema, SkillSchema, type Agent, type Skill } from "./agent.js";
 import { validateTeam, type Team } from "./team.js";
 
 export type RunSnapshot = {

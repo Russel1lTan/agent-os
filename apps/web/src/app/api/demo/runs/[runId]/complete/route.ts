@@ -7,8 +7,7 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ runId: string }> },
 ) {
-  if (!isDemoMode())
-    return new NextResponse(null, { status: 404 });
+  if (!isDemoMode()) return new NextResponse(null, { status: 404 });
   try {
     await completeDemoRun(
       (await params).runId,

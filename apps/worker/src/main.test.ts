@@ -67,7 +67,11 @@ class InMemoryQueue implements QueueRepository {
 
 describe("runWorkerIteration", () => {
   it("composes the fenced production store, memory, and atomic audit repositories", () => {
-    const executor: SqlExecutor = { async query() { return []; } };
+    const executor: SqlExecutor = {
+      async query() {
+        return [];
+      },
+    };
     const dependencies = createProductionExecuteRunDependencies({
       runtime: new FakeRuntime([]),
       executor,
@@ -91,7 +95,10 @@ describe("runWorkerIteration", () => {
       now: () => new Date("2026-08-17T01:00:00.000Z"),
     });
 
-    expect(result).toEqual({ status: "lease_lost", queueItemId: QUEUE_ITEM.id });
+    expect(result).toEqual({
+      status: "lease_lost",
+      queueItemId: QUEUE_ITEM.id,
+    });
     expect(queue.rescheduled.size).toBe(0);
     expect(queue.deadItems).toEqual([]);
   });
@@ -110,7 +117,10 @@ describe("runWorkerIteration", () => {
       retryDelayMs: 30_000,
     });
 
-    expect(result).toEqual({ status: "rescheduled", queueItemId: QUEUE_ITEM.id });
+    expect(result).toEqual({
+      status: "rescheduled",
+      queueItemId: QUEUE_ITEM.id,
+    });
     expect(queue.rescheduled.get(QUEUE_ITEM.id)).toBe(
       "2026-08-17T01:00:30.000Z",
     );
@@ -169,7 +179,8 @@ describe("runWorkerIteration", () => {
 describe("production worker lifecycle", () => {
   it("parses bounded server-only settings without exposing credential values", () => {
     const config = parseWorkerEnvironment({
-      AGENT_OS_DATABASE_URL: "postgresql://worker:secret@db.example.com/agent_os",
+      AGENT_OS_DATABASE_URL:
+        "postgresql://worker:secret@db.example.com/agent_os",
       OPENAI_API_KEY: "sk-private-worker-key",
       AGENT_OS_WORKER_ID: "worker-primary",
       AGENT_OS_WORKER_MAX_CONNECTIONS: "3",
@@ -197,7 +208,8 @@ describe("production worker lifecycle", () => {
     expect(() => parseWorkerEnvironment({})).toThrow();
     expect(() =>
       parseWorkerEnvironment({
-        AGENT_OS_DATABASE_URL: "postgresql://worker:secret@db.example.com/agent_os",
+        AGENT_OS_DATABASE_URL:
+          "postgresql://worker:secret@db.example.com/agent_os",
         OPENAI_API_KEY: "sk-private-worker-key",
         AGENT_OS_WORKER_POLL_MIN_MS: "1000",
         AGENT_OS_WORKER_POLL_MAX_MS: "100",
@@ -215,7 +227,9 @@ describe("production worker lifecycle", () => {
       { status: "executed" as const, queueItemId: "queue-1" },
       { status: "idle" as const },
     ];
-    const iteration = vi.fn(async () => results.shift() ?? { status: "idle" as const });
+    const iteration = vi.fn(
+      async () => results.shift() ?? { status: "idle" as const },
+    );
 
     await runWorkerLoop({
       signal: controller.signal,

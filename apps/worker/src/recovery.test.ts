@@ -181,10 +181,7 @@ describe("lease heartbeat", () => {
       ...QUEUE_ITEM,
       leaseExpiresAt: "2026-08-17T01:01:00.000Z",
     };
-    const queue = new ReclaimingQueue(
-      claimed,
-      "2026-08-17T01:01:20.000Z",
-    );
+    const queue = new ReclaimingQueue(claimed, "2026-08-17T01:01:20.000Z");
     let finish!: () => void;
     const execution = new Promise<void>((resolve) => {
       finish = resolve;

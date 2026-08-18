@@ -80,7 +80,10 @@ function step(id: string, agentId = MEMBER_ID, dependsOn: string[] = []) {
 describe("validateCoordinatorPlan", () => {
   it("rejects an assignee who is not an eligible team member", () => {
     expect(() =>
-      validateCoordinatorPlan({ steps: [step("research", UNKNOWN_ID)] }, snapshot),
+      validateCoordinatorPlan(
+        { steps: [step("research", UNKNOWN_ID)] },
+        snapshot,
+      ),
     ).toThrow(`Plan assigns ineligible agent ${UNKNOWN_ID}`);
   });
 
@@ -105,7 +108,9 @@ describe("validateCoordinatorPlan", () => {
   it("rejects plans with more than eight steps", () => {
     expect(() =>
       validateCoordinatorPlan(
-        { steps: Array.from({ length: 9 }, (_, index) => step(`step-${index}`)) },
+        {
+          steps: Array.from({ length: 9 }, (_, index) => step(`step-${index}`)),
+        },
         snapshot,
       ),
     ).toThrow();

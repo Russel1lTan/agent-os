@@ -17,10 +17,7 @@ describe("transitionRun", () => {
 
   it("rejects completing a run that is still queued", () => {
     expect(() =>
-      transitionRun(
-        { status: "queued", version: 2 },
-        { type: "COMPLETE" },
-      ),
+      transitionRun({ status: "queued", version: 2 }, { type: "COMPLETE" }),
     ).toThrow("Cannot COMPLETE from queued");
   });
 });

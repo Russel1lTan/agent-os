@@ -129,7 +129,9 @@ function throwIfError(error: { message: string } | null) {
 }
 
 class SupabaseAgentRepository implements AgentDefinitionRepository {
-  constructor(private readonly client: Awaited<ReturnType<typeof createClient>>) {}
+  constructor(
+    private readonly client: Awaited<ReturnType<typeof createClient>>,
+  ) {}
 
   async findById(ownerId: string, id: string) {
     const { data, error } = await this.client
@@ -147,7 +149,9 @@ class SupabaseAgentRepository implements AgentDefinitionRepository {
       .from("agents")
       .select("*, agent_skills(skill_id, position)")
       .eq("owner_id", ownerId);
-    query = archived ? query.not("archived_at", "is", null) : query.is("archived_at", null);
+    query = archived
+      ? query.not("archived_at", "is", null)
+      : query.is("archived_at", null);
     const { data, error } = await query.order("name");
     throwIfError(error);
     return (data ?? []).map((row) => mapAgent(row as AgentRow));
@@ -176,7 +180,9 @@ class SupabaseAgentRepository implements AgentDefinitionRepository {
 }
 
 class SupabaseSkillRepository implements SkillDefinitionRepository {
-  constructor(private readonly client: Awaited<ReturnType<typeof createClient>>) {}
+  constructor(
+    private readonly client: Awaited<ReturnType<typeof createClient>>,
+  ) {}
 
   async findById(ownerId: string, id: string) {
     const { data, error } = await this.client
@@ -191,7 +197,9 @@ class SupabaseSkillRepository implements SkillDefinitionRepository {
 
   async list(ownerId: string, archived: boolean) {
     let query = this.client.from("skills").select("*").eq("owner_id", ownerId);
-    query = archived ? query.not("archived_at", "is", null) : query.is("archived_at", null);
+    query = archived
+      ? query.not("archived_at", "is", null)
+      : query.is("archived_at", null);
     const { data, error } = await query.order("name");
     throwIfError(error);
     return (data ?? []).map((row) => mapSkill(row as SkillRow));
@@ -210,23 +218,36 @@ class SupabaseSkillRepository implements SkillDefinitionRepository {
       archived_at: record.archivedAt,
       updated_at: new Date().toISOString(),
     };
-    const result = expectedVersion === null
-      ? await this.client.from("skills").insert(values)
-      : await this.client.from("skills").update(values).eq("owner_id", record.ownerId).eq("id", record.id).eq("version", expectedVersion).select("id").maybeSingle();
+    const result =
+      expectedVersion === null
+        ? await this.client.from("skills").insert(values)
+        : await this.client
+            .from("skills")
+            .update(values)
+            .eq("owner_id", record.ownerId)
+            .eq("id", record.id)
+            .eq("version", expectedVersion)
+            .select("id")
+            .maybeSingle();
     const { error } = result;
     throwIfError(error);
-    if (expectedVersion !== null && !result.data) throw new Error("skill version mismatch");
+    if (expectedVersion !== null && !result.data)
+      throw new Error("skill version mismatch");
     return record;
   }
 }
 
 class SupabaseTeamRepository implements TeamDefinitionRepository {
-  constructor(private readonly client: Awaited<ReturnType<typeof createClient>>) {}
+  constructor(
+    private readonly client: Awaited<ReturnType<typeof createClient>>,
+  ) {}
 
   async findById(ownerId: string, id: string) {
     const { data, error } = await this.client
       .from("teams")
-      .select("*, team_members(agent_id, responsibility, position, can_receive_delegation)")
+      .select(
+        "*, team_members(agent_id, responsibility, position, can_receive_delegation)",
+      )
       .eq("owner_id", ownerId)
       .eq("id", id)
       .maybeSingle();
@@ -237,9 +258,13 @@ class SupabaseTeamRepository implements TeamDefinitionRepository {
   async list(ownerId: string, archived: boolean) {
     let query = this.client
       .from("teams")
-      .select("*, team_members(agent_id, responsibility, position, can_receive_delegation)")
+      .select(
+        "*, team_members(agent_id, responsibility, position, can_receive_delegation)",
+      )
       .eq("owner_id", ownerId);
-    query = archived ? query.not("archived_at", "is", null) : query.is("archived_at", null);
+    query = archived
+      ? query.not("archived_at", "is", null)
+      : query.is("archived_at", null);
     const { data, error } = await query.order("name");
     throwIfError(error);
     return (data ?? []).map((row) => mapTeam(row as TeamRow));
@@ -276,7 +301,12 @@ const demoAgents = new Map<string, Agent>([
       avatar: "RL",
       description: "Plans research and checks source quality.",
       systemPrompt: "Plan evidence-led research and cite reliable sources.",
-      model: { provider: "openai", model: "gpt-5.4-mini", temperature: 0.2, maxOutputTokens: 2200 },
+      model: {
+        provider: "openai",
+        model: "gpt-5.4-mini",
+        temperature: 0.2,
+        maxOutputTokens: 2200,
+      },
       memoryPolicy: { allowedScopes: ["agent", "team"], budgetPercent: 15 },
       skillLinks: [],
       archivedAt: null,
@@ -291,7 +321,12 @@ const demoAgents = new Map<string, Agent>([
       avatar: "ED",
       description: "Turns evidence into a concise final answer.",
       systemPrompt: "Synthesize work into clear, accurate prose.",
-      model: { provider: "openai", model: "gpt-5.4-mini", temperature: 0.3, maxOutputTokens: 1800 },
+      model: {
+        provider: "openai",
+        model: "gpt-5.4-mini",
+        temperature: 0.3,
+        maxOutputTokens: 1800,
+      },
       memoryPolicy: { allowedScopes: ["team"], budgetPercent: 10 },
       skillLinks: [],
       archivedAt: null,
@@ -327,15 +362,27 @@ const demoTeams = new Map<string, Team>([
       coordinatorAgentId: "11111111-1111-4111-8111-111111111111",
       memoryBudgetPercent: 15,
       members: [
-        { agentId: "11111111-1111-4111-8111-111111111111", responsibility: "Coordinate and research", position: 0, canReceiveDelegation: true },
-        { agentId: "22222222-2222-4222-8222-222222222222", responsibility: "Edit final answer", position: 1, canReceiveDelegation: true },
+        {
+          agentId: "11111111-1111-4111-8111-111111111111",
+          responsibility: "Coordinate and research",
+          position: 0,
+          canReceiveDelegation: true,
+        },
+        {
+          agentId: "22222222-2222-4222-8222-222222222222",
+          responsibility: "Edit final answer",
+          position: 1,
+          canReceiveDelegation: true,
+        },
       ],
       archivedAt: null,
     }),
   ],
 ]);
 
-class DemoRepository<T extends { id: string; ownerId: string; archivedAt: string | null }> {
+class DemoRepository<
+  T extends { id: string; ownerId: string; archivedAt: string | null },
+> {
   constructor(private readonly records: Map<string, T>) {}
   async findById(ownerId: string, id: string) {
     const record = this.records.get(id);
@@ -348,9 +395,13 @@ class DemoRepository<T extends { id: string; ownerId: string; archivedAt: string
       .map((record) => structuredClone({ ...record, ownerId }));
   }
   async save(record: T & { version: number }, expectedVersion: number | null) {
-    const current = this.records.get(record.id) as (T & { version: number }) | undefined;
-    if (expectedVersion === null && current) throw new Error("definition already exists");
-    if (expectedVersion !== null && current?.version !== expectedVersion) throw new Error("definition version mismatch");
+    const current = this.records.get(record.id) as
+      | (T & { version: number })
+      | undefined;
+    if (expectedVersion === null && current)
+      throw new Error("definition already exists");
+    if (expectedVersion !== null && current?.version !== expectedVersion)
+      throw new Error("definition version mismatch");
     this.records.set(record.id, structuredClone(record));
     return structuredClone(record);
   }

@@ -25,10 +25,9 @@ export function createPostgresExecutor(
       text: string,
       parameters: readonly unknown[] = [],
     ): Promise<readonly T[]> {
-      return sql.unsafe<T[]>(
-        text,
-        [...parameters] as postgres.ParameterOrJSON<never>[],
-      );
+      return sql.unsafe<T[]>(text, [
+        ...parameters,
+      ] as postgres.ParameterOrJSON<never>[]);
     },
     async close(): Promise<void> {
       await sql.end();

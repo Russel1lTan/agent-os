@@ -5,8 +5,5 @@
     "declaration": false,
     "declarationMap": false
   },
-  "include": [
-    "packages/**/*.ts",
-    "apps/worker/**/*.ts"
-  ]
+  "include": ["packages/**/*.ts", "apps/worker/**/*.ts"]
 }

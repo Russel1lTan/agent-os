@@ -6,11 +6,7 @@ function scopeLabel(memory: MemoryAudit["memories"][number]) {
     : `${memory.scope.type} · ${memory.scope.id}`;
 }
 
-function RetrievalDetails({
-  log,
-}: {
-  log: MemoryAudit["retrievals"][number];
-}) {
+function RetrievalDetails({ log }: { log: MemoryAudit["retrievals"][number] }) {
   return (
     <details aria-label="Retrieval details" className="retrieval-details">
       <summary>Audit details</summary>
@@ -61,7 +57,8 @@ export function MemoryList({ audit }: { audit: MemoryAudit }) {
                 <div>
                   <strong>{memory.summary}</strong>
                   <span>
-                    {scopeLabel(memory)} · importance {memory.importance.toFixed(1)}
+                    {scopeLabel(memory)} · importance{" "}
+                    {memory.importance.toFixed(1)}
                   </span>
                 </div>
                 <p>{memory.tags.map((tag) => `#${tag}`).join(" ")}</p>
@@ -84,12 +81,12 @@ export function MemoryList({ audit }: { audit: MemoryAudit }) {
               <article key={`${log.runId}:${log.createdAt}:${index}`}>
                 <div>
                   <strong>
-                    {log.selectedMemoryIds.length} selected of {log.candidateCount}{" "}
-                    candidates
+                    {log.selectedMemoryIds.length} selected of{" "}
+                    {log.candidateCount} candidates
                   </strong>
                   <span>
-                    {log.memoryTokens} memory tokens · {log.taskTokens} task tokens ·{" "}
-                    {log.durationMs} ms
+                    {log.memoryTokens} memory tokens · {log.taskTokens} task
+                    tokens · {log.durationMs} ms
                   </span>
                 </div>
                 <p>{log.queryTerms.join(", ") || "No query terms"}</p>

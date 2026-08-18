@@ -28,10 +28,29 @@ export type DemoRetrievalRecord = {
   createdAt: string;
 };
 
-type DemoMemoryState = { memories: Map<string, DemoMemoryRecord>; retrievals: DemoRetrievalRecord[] };
-const state = ((globalThis as typeof globalThis & { __agentOsDemoMemoryState?: DemoMemoryState }).__agentOsDemoMemoryState ??= { memories: new Map(), retrievals: [] });
+type DemoMemoryState = {
+  memories: Map<string, DemoMemoryRecord>;
+  retrievals: DemoRetrievalRecord[];
+};
+const state = ((
+  globalThis as typeof globalThis & {
+    __agentOsDemoMemoryState?: DemoMemoryState;
+  }
+).__agentOsDemoMemoryState ??= { memories: new Map(), retrievals: [] });
 
-export function saveDemoMemory(memory: DemoMemoryRecord) { state.memories.set(memory.id, structuredClone(memory)); }
-export function listDemoMemories(ownerId: string) { return [...state.memories.values()].filter((memory) => memory.ownerId === ownerId).map((memory) => structuredClone(memory)); }
-export function saveDemoRetrieval(log: DemoRetrievalRecord) { state.retrievals.push(structuredClone(log)); }
-export function listDemoRetrievals(ownerId: string) { return state.retrievals.filter((log) => log.ownerId === ownerId).map((log) => structuredClone(log)); }
+export function saveDemoMemory(memory: DemoMemoryRecord) {
+  state.memories.set(memory.id, structuredClone(memory));
+}
+export function listDemoMemories(ownerId: string) {
+  return [...state.memories.values()]
+    .filter((memory) => memory.ownerId === ownerId)
+    .map((memory) => structuredClone(memory));
+}
+export function saveDemoRetrieval(log: DemoRetrievalRecord) {
+  state.retrievals.push(structuredClone(log));
+}
+export function listDemoRetrievals(ownerId: string) {
+  return state.retrievals
+    .filter((log) => log.ownerId === ownerId)
+    .map((log) => structuredClone(log));
+}

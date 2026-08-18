@@ -1,10 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import {
-  createRunSnapshot,
-  type Agent,
-  type Team,
-} from "@agent-os/domain";
+import { createRunSnapshot, type Agent, type Team } from "@agent-os/domain";
 import type {
   GenerateRequest,
   GenerateResult,

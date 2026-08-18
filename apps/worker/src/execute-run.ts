@@ -346,8 +346,8 @@ async function transitionAtSafeBoundary(
     return false;
   } catch (error) {
     if (
-      error instanceof RunVersionConflictError
-      && await stopIfRequested(store, run, fence, queueItem)
+      error instanceof RunVersionConflictError &&
+      (await stopIfRequested(store, run, fence, queueItem))
     ) {
       return true;
     }
@@ -378,9 +378,9 @@ export async function executeClaimedRun(
   }
 
   if (
-    run.state.status === "completed"
-    || run.state.status === "failed"
-    || run.state.status === "cancelled"
+    run.state.status === "completed" ||
+    run.state.status === "failed" ||
+    run.state.status === "cancelled"
   ) {
     await store.acknowledgeTerminalQueueItem(fence, run.state.status);
     return;
@@ -415,14 +415,17 @@ export async function executeClaimedRun(
     }
     if (run.state.status === "ready") {
       assertExecutionActive(signal);
-      if (await transitionAtSafeBoundary(
-        store,
-        run,
-        fence,
-        queueItem,
-        { type: "START_RUNNING" },
-        "run_started",
-      )) return;
+      if (
+        await transitionAtSafeBoundary(
+          store,
+          run,
+          fence,
+          queueItem,
+          { type: "START_RUNNING" },
+          "run_started",
+        )
+      )
+        return;
     }
   } else {
     if (run.state.status !== "queued" && run.state.status !== "planning") {
@@ -430,14 +433,17 @@ export async function executeClaimedRun(
     }
     if (run.state.status === "queued") {
       assertExecutionActive(signal);
-      if (await transitionAtSafeBoundary(
-        store,
-        run,
-        fence,
-        queueItem,
-        { type: "START_PLANNING" },
-        "planning_started",
-      )) return;
+      if (
+        await transitionAtSafeBoundary(
+          store,
+          run,
+          fence,
+          queueItem,
+          { type: "START_PLANNING" },
+          "planning_started",
+        )
+      )
+        return;
     }
     const planningContext = await buildContext(run, memory, {
       agentId: coordinator.id,
@@ -475,26 +481,32 @@ export async function executeClaimedRun(
     plan = validateCoordinatorPlan(planResult.value, run.snapshot);
     await store.savePlan(fence, run.id, plan);
     assertExecutionActive(signal);
-    if (await transitionAtSafeBoundary(
-      store,
-      run,
-      fence,
-      queueItem,
-      { type: "PLAN_READY" },
-      "plan_ready",
-    )) return;
+    if (
+      await transitionAtSafeBoundary(
+        store,
+        run,
+        fence,
+        queueItem,
+        { type: "PLAN_READY" },
+        "plan_ready",
+      )
+    )
+      return;
     if (await stopIfRequested(store, run, fence, queueItem)) {
       return;
     }
     assertExecutionActive(signal);
-    if (await transitionAtSafeBoundary(
-      store,
-      run,
-      fence,
-      queueItem,
-      { type: "START_RUNNING" },
-      "run_started",
-    )) return;
+    if (
+      await transitionAtSafeBoundary(
+        store,
+        run,
+        fence,
+        queueItem,
+        { type: "START_RUNNING" },
+        "run_started",
+      )
+    )
+      return;
   }
 
   const completedOutputs =
@@ -558,14 +570,17 @@ export async function executeClaimedRun(
       }
     }
     assertExecutionActive(signal);
-    if (await transitionAtSafeBoundary(
-      store,
-      run,
-      fence,
-      queueItem,
-      { type: "START_SYNTHESIS" },
-      "synthesis_started",
-    )) return;
+    if (
+      await transitionAtSafeBoundary(
+        store,
+        run,
+        fence,
+        queueItem,
+        { type: "START_SYNTHESIS" },
+        "synthesis_started",
+      )
+    )
+      return;
   }
 
   const synthesisContext = await buildContext(run, memory, {
@@ -600,13 +615,16 @@ export async function executeClaimedRun(
   });
   assertExecutionActive(signal);
   await store.saveFinalOutput(fence, run.id, synthesis.value.output);
-  if (await transitionAtSafeBoundary(
-    store,
-    run,
-    fence,
-    queueItem,
-    { type: "COMPLETE" },
-    "run_completed",
-  )) return;
+  if (
+    await transitionAtSafeBoundary(
+      store,
+      run,
+      fence,
+      queueItem,
+      { type: "COMPLETE" },
+      "run_completed",
+    )
+  )
+    return;
   await store.completeQueueItem(fence, queueItem.idempotencyKey);
 }

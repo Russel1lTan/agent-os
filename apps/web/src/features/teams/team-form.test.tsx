@@ -18,7 +18,9 @@ describe("TeamForm", () => {
     await user.click(screen.getByRole("checkbox", { name: "Add Planner" }));
     await user.click(screen.getByRole("checkbox", { name: "Add Researcher" }));
     await user.click(
-      screen.getByRole("checkbox", { name: "Researcher can receive delegation" }),
+      screen.getByRole("checkbox", {
+        name: "Researcher can receive delegation",
+      }),
     );
 
     const coordinator = screen.getByRole("combobox", { name: "Coordinator" });
@@ -35,7 +37,9 @@ describe("TeamForm", () => {
         agents={AGENTS}
         state={{
           ok: false,
-          fieldErrors: { coordinatorAgentId: ["Choose an eligible coordinator"] },
+          fieldErrors: {
+            coordinatorAgentId: ["Choose an eligible coordinator"],
+          },
           formError: null,
         }}
       />,
@@ -66,7 +70,9 @@ describe("TeamForm", () => {
     );
     await user.click(screen.getByRole("checkbox", { name: "Add Planner" }));
     await user.click(screen.getByRole("checkbox", { name: "Add Researcher" }));
-    await user.click(screen.getByRole("button", { name: "Move Researcher up" }));
+    await user.click(
+      screen.getByRole("button", { name: "Move Researcher up" }),
+    );
     await user.click(screen.getByRole("button", { name: "Save team" }));
 
     expect(JSON.parse(submittedMembers)).toMatchObject([

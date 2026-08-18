@@ -67,8 +67,17 @@ export type WorkerConfiguration = Readonly<{
   credentials: WorkerCredentials;
 }>;
 
-function boundedInteger(defaultValue: number, minimum: number, maximum: number) {
-  return z.coerce.number().int().min(minimum).max(maximum).default(defaultValue);
+function boundedInteger(
+  defaultValue: number,
+  minimum: number,
+  maximum: number,
+) {
+  return z.coerce
+    .number()
+    .int()
+    .min(minimum)
+    .max(maximum)
+    .default(defaultValue);
 }
 
 const WorkerEnvironmentSchema = z
@@ -82,18 +91,11 @@ const WorkerEnvironmentSchema = z
     AGENT_OS_WORKER_LEASE_SECONDS: boundedInteger(60, 15, 3_600),
     AGENT_OS_WORKER_POLL_MIN_MS: boundedInteger(250, 25, 60_000),
     AGENT_OS_WORKER_POLL_MAX_MS: boundedInteger(5_000, 25, 60_000),
-    AGENT_OS_WORKER_RETRY_DELAY_MS: boundedInteger(
-      30_000,
-      1_000,
-      3_600_000,
-    ),
+    AGENT_OS_WORKER_RETRY_DELAY_MS: boundedInteger(30_000, 1_000, 3_600_000),
     AGENT_OS_WORKER_MAX_ATTEMPTS: boundedInteger(3, 1, 20),
   })
   .superRefine((value, context) => {
-    if (
-      value.AGENT_OS_WORKER_POLL_MAX_MS
-      < value.AGENT_OS_WORKER_POLL_MIN_MS
-    ) {
+    if (value.AGENT_OS_WORKER_POLL_MAX_MS < value.AGENT_OS_WORKER_POLL_MIN_MS) {
       context.addIssue({
         code: "custom",
         path: ["AGENT_OS_WORKER_POLL_MAX_MS"],
@@ -256,7 +258,10 @@ export async function runProductionWorker(
   );
   const runtime = createOpenAIRuntime(config.credentials.openAIApiKey());
   const queue = new SupabaseQueueRepository(executor);
-  const execution = createProductionExecuteRunDependencies({ runtime, executor });
+  const execution = createProductionExecuteRunDependencies({
+    runtime,
+    executor,
+  });
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once("SIGINT", stop);
@@ -297,7 +302,9 @@ export function workerSmokeCheck() {
   };
 }
 
-export async function runWorkerCli(arguments_: readonly string[]): Promise<void> {
+export async function runWorkerCli(
+  arguments_: readonly string[],
+): Promise<void> {
   if (arguments_.includes("--smoke")) {
     console.log(JSON.stringify(workerSmokeCheck()));
     return;
@@ -307,8 +314,8 @@ export async function runWorkerCli(arguments_: readonly string[]): Promise<void>
 
 const entryPath = process.argv[1];
 if (
-  entryPath !== undefined
-  && import.meta.url === pathToFileURL(resolve(entryPath)).href
+  entryPath !== undefined &&
+  import.meta.url === pathToFileURL(resolve(entryPath)).href
 ) {
   void runWorkerCli(process.argv.slice(2)).catch((error: unknown) => {
     safeLog("worker_start_failed", error);

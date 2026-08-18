@@ -157,20 +157,28 @@ describe("OpenAIRuntime", () => {
     [{ temperature: 2.1 }, "temperature"],
     [{ maxOutputTokens: 0 }, "maxOutputTokens"],
     [{ maxOutputTokens: 1.5 }, "maxOutputTokens"],
-  ] as const)("rejects invalid runtime parameter %s before contacting OpenAI", async (parameters, field) => {
-    const client = new ScriptedClient([]);
+  ] as const)(
+    "rejects invalid runtime parameter %s before contacting OpenAI",
+    async (parameters, field) => {
+      const client = new ScriptedClient([]);
 
-    const error = await new OpenAIRuntime(client).generate({
-      purpose: "execution",
-      model: "gpt-4.1",
-      ...parameters,
-      messages: [],
-      schema: ResultSchema,
-    }).catch((caught: unknown) => caught);
+      const error = await new OpenAIRuntime(client)
+        .generate({
+          purpose: "execution",
+          model: "gpt-4.1",
+          ...parameters,
+          messages: [],
+          schema: ResultSchema,
+        })
+        .catch((caught: unknown) => caught);
 
-    expect(error).toMatchObject({ code: "invalid_request", parameter: field });
-    expect(client.requests).toHaveLength(0);
-  });
+      expect(error).toMatchObject({
+        code: "invalid_request",
+        parameter: field,
+      });
+      expect(client.requests).toHaveLength(0);
+    },
+  );
 
   it("propagates the caller abort signal to the SDK request", async () => {
     const controller = new AbortController();
@@ -185,7 +193,11 @@ describe("OpenAIRuntime", () => {
 
   it("allows one malformed-output repair and accounts for both responses", async () => {
     const client = new ScriptedClient([
-      response("not json", { inputTokens: 30, cachedTokens: 10, outputTokens: 4 }),
+      response("not json", {
+        inputTokens: 30,
+        cachedTokens: 10,
+        outputTokens: 4,
+      }),
       response(JSON.stringify({ answer: "Repaired" }), {
         inputTokens: 20,
         cachedTokens: 5,
@@ -204,27 +216,72 @@ describe("OpenAIRuntime", () => {
 
   it("emits an audit attempt for both the initial provider request and its repair", async () => {
     const attempts: unknown[] = [];
-    const runtime = new OpenAIRuntime(new ScriptedClient([
-      response("not json", { inputTokens: 30, cachedTokens: 10, outputTokens: 4 }),
-      response(JSON.stringify({ answer: "Repaired" }), { inputTokens: 20, cachedTokens: 5, outputTokens: 3 }),
-    ]));
+    const runtime = new OpenAIRuntime(
+      new ScriptedClient([
+        response("not json", {
+          inputTokens: 30,
+          cachedTokens: 10,
+          outputTokens: 4,
+        }),
+        response(JSON.stringify({ answer: "Repaired" }), {
+          inputTokens: 20,
+          cachedTokens: 5,
+          outputTokens: 3,
+        }),
+      ]),
+    );
 
-    await runtime.generate({ purpose: "execution", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } });
+    await runtime.generate({
+      purpose: "execution",
+      model: "gpt-5",
+      messages: [],
+      schema: ResultSchema,
+      onAttempt: (attempt) => {
+        attempts.push(attempt);
+      },
+    });
 
     expect(attempts).toEqual([
-      { attemptIndex: 0, requestClass: "execution", outcome: "schema_invalid", usage: { inputTokens: 30, cachedInputTokens: 10, outputTokens: 4 } },
-      { attemptIndex: 1, requestClass: "repair", outcome: "succeeded", usage: { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3 } },
+      {
+        attemptIndex: 0,
+        requestClass: "execution",
+        outcome: "schema_invalid",
+        usage: { inputTokens: 30, cachedInputTokens: 10, outputTokens: 4 },
+      },
+      {
+        attemptIndex: 1,
+        requestClass: "repair",
+        outcome: "succeeded",
+        usage: { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3 },
+      },
     ]);
   });
 
   it("emits a zero-usage attempt when the provider request fails", async () => {
     const attempts: unknown[] = [];
-    const runtime = new OpenAIRuntime(new ScriptedClient([providerError(500, "provider failure")]));
+    const runtime = new OpenAIRuntime(
+      new ScriptedClient([providerError(500, "provider failure")]),
+    );
 
-    await runtime.generate({ purpose: "execution", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } }).catch(() => undefined);
+    await runtime
+      .generate({
+        purpose: "execution",
+        model: "gpt-5",
+        messages: [],
+        schema: ResultSchema,
+        onAttempt: (attempt) => {
+          attempts.push(attempt);
+        },
+      })
+      .catch(() => undefined);
 
     expect(attempts).toEqual([
-      { attemptIndex: 0, requestClass: "execution", outcome: "provider_error", usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 } },
+      {
+        attemptIndex: 0,
+        requestClass: "execution",
+        outcome: "provider_error",
+        usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+      },
     ]);
   });
 
@@ -302,11 +359,31 @@ describe("OpenAIRuntime", () => {
 
   it("emits the provider usage before surfacing a policy outcome", async () => {
     const attempts: unknown[] = [];
-    const filtered: OpenAIResponse = { ...response("", { inputTokens: 4, cachedTokens: 1, outputTokens: 0 }), incomplete_details: { reason: "content_filter" } };
+    const filtered: OpenAIResponse = {
+      ...response("", { inputTokens: 4, cachedTokens: 1, outputTokens: 0 }),
+      incomplete_details: { reason: "content_filter" },
+    };
 
-    await new OpenAIRuntime(new ScriptedClient([filtered])).generate({ purpose: "synthesis", model: "gpt-5", messages: [], schema: ResultSchema, onAttempt: (attempt) => { attempts.push(attempt); } }).catch(() => undefined);
+    await new OpenAIRuntime(new ScriptedClient([filtered]))
+      .generate({
+        purpose: "synthesis",
+        model: "gpt-5",
+        messages: [],
+        schema: ResultSchema,
+        onAttempt: (attempt) => {
+          attempts.push(attempt);
+        },
+      })
+      .catch(() => undefined);
 
-    expect(attempts).toEqual([{ attemptIndex: 0, requestClass: "synthesis", outcome: "policy", usage: { inputTokens: 4, cachedInputTokens: 1, outputTokens: 0 } }]);
+    expect(attempts).toEqual([
+      {
+        attemptIndex: 0,
+        requestClass: "synthesis",
+        outcome: "policy",
+        usage: { inputTokens: 4, cachedInputTokens: 1, outputTokens: 0 },
+      },
+    ]);
   });
 
   it("classifies a model refusal as policy without a repair call", async () => {
