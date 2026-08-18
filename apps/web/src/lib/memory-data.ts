@@ -1,7 +1,7 @@
 import { estimateMemoryTokens, IdSchema, type MemoryScopeRef } from "@agent-os/domain";
 import { z } from "zod";
 
-import { isDemoMode } from "./auth";
+import { isDemoMode } from "./demo-mode";
 import { loadRunDetail } from "./run-data";
 import { createClient } from "./supabase/server";
 import { listDemoMemories, listDemoRetrievals, saveDemoMemory } from "./demo-memory-store";
@@ -22,7 +22,7 @@ export type RetrievalAuditItem = {
   queryTerms: string[];
   candidateCount: number;
   selectedMemoryIds: string[];
-  rejectionReasons: unknown;
+  rejectionReasons: Array<{ id: string; reason: string }>;
   memoryTokens: number;
   taskTokens: number;
   durationMs: number;
@@ -34,6 +34,26 @@ export type SaveMemoryPayload = { summary: string; scope: MemoryScopeRef; tags: 
 
 export function estimateSavedMemoryTokens(summary: string): number {
   return estimateMemoryTokens(summary);
+}
+
+const RejectionReasonSchema = z.object({
+  id: z.string().min(1),
+  reason: z.string().min(1),
+});
+
+export function normalizeRejectionReasons(
+  value: unknown,
+): Array<{ id: string; reason: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((candidate) => {
+    const parsed = RejectionReasonSchema.safeParse(candidate);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+function normalizeStrings(value: unknown): string[] {
+  const parsed = z.array(z.string()).safeParse(value);
+  return parsed.success ? parsed.data : [];
 }
 
 function mapScope(type: "global" | "agent" | "team", id: string | null): MemoryScopeRef {
@@ -51,7 +71,15 @@ function mapMemory(row: Record<string, unknown>): SavedMemory {
 }
 
 export async function loadMemoryAudit(ownerId: string): Promise<MemoryAudit> {
-  if (isDemoMode()) return { memories: listDemoMemories(ownerId), retrievals: listDemoRetrievals(ownerId) };
+  if (isDemoMode()) {
+    return {
+      memories: listDemoMemories(ownerId),
+      retrievals: listDemoRetrievals(ownerId).map((log) => ({
+        ...log,
+        rejectionReasons: normalizeRejectionReasons(log.rejectionReasons),
+      })),
+    };
+  }
   const client = await createClient();
   const [{ data: memories, error: memoryError }, { data: retrievals, error: retrievalError }] = await Promise.all([
     client.from("memory_items").select("id, summary, tags, importance, scope_type, scope_id, source_run_id, created_at").eq("owner_id", ownerId).is("archived_at", null).order("created_at", { ascending: false }),
@@ -60,7 +88,7 @@ export async function loadMemoryAudit(ownerId: string): Promise<MemoryAudit> {
   if (memoryError ?? retrievalError) throw new Error((memoryError ?? retrievalError)?.message);
   return {
     memories: (memories ?? []).map((memory) => mapMemory(memory as Record<string, unknown>)),
-    retrievals: (retrievals ?? []).map((log) => ({ runId: String(log.run_id), stepId: typeof log.step_id === "string" ? log.step_id : null, queryTerms: (log.query_terms ?? []) as string[], candidateCount: Number(log.candidate_count), selectedMemoryIds: (log.selected_memory_ids ?? []) as string[], rejectionReasons: log.rejection_reasons, memoryTokens: Number(log.memory_tokens), taskTokens: Number(log.task_tokens), durationMs: Number(log.duration_ms), createdAt: String(log.created_at) })),
+    retrievals: (retrievals ?? []).map((log) => ({ runId: String(log.run_id), stepId: typeof log.step_id === "string" ? log.step_id : null, queryTerms: normalizeStrings(log.query_terms), candidateCount: Number(log.candidate_count), selectedMemoryIds: normalizeStrings(log.selected_memory_ids), rejectionReasons: normalizeRejectionReasons(log.rejection_reasons), memoryTokens: Number(log.memory_tokens), taskTokens: Number(log.task_tokens), durationMs: Number(log.duration_ms), createdAt: String(log.created_at) })),
   };
 }
 

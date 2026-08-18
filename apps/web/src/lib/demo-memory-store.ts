@@ -21,7 +21,7 @@ export type DemoRetrievalRecord = {
   queryTerms: string[];
   candidateCount: number;
   selectedMemoryIds: string[];
-  rejectionReasons: unknown;
+  rejectionReasons: Array<{ id: string; reason: string }>;
   memoryTokens: number;
   taskTokens: number;
   durationMs: number;

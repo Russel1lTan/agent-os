@@ -23,7 +23,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <aside className="sidebar">
         <Link className="brand" href="/agents">
           <span className="brand-mark">A</span>
-          <span>Agent OS</span>
+          <span className="brand-name">Agent OS</span>
         </Link>
         <nav aria-label="Primary navigation" className="primary-nav">
           {navigation.map(({ href, label, icon: Icon }) => (

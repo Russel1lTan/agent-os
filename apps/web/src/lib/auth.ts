@@ -2,13 +2,12 @@ import { IdSchema } from "@agent-os/domain";
 import { headers } from "next/headers";
 
 import { createClient } from "./supabase/server";
+import { isDemoMode } from "./demo-mode";
+
+export { isDemoMode } from "./demo-mode";
 
 export const DEMO_OWNER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const DEMO_OWNER_HEADER = "x-agent-os-demo-owner";
-
-export function isDemoMode() {
-  return process.env.AGENT_OS_DEMO_MODE === "1";
-}
 
 export function resolveDemoOwnerId(value: string | null | undefined) {
   const parsed = IdSchema.safeParse(value);
@@ -16,7 +15,7 @@ export function resolveDemoOwnerId(value: string | null | undefined) {
 }
 
 export async function requireOwnerId() {
-  if (isDemoMode() && process.env.NODE_ENV !== "production") {
+  if (isDemoMode()) {
     return resolveDemoOwnerId((await headers()).get(DEMO_OWNER_HEADER));
   }
 

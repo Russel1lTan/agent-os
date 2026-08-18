@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 
-import { isDemoMode } from "@/lib/auth";
+import { isDemoMode } from "@/lib/demo-mode";
 import { completeDemoRun } from "@/lib/run-data";
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ runId: string }> },
 ) {
-  if (!isDemoMode() || process.env.NODE_ENV === "production")
+  if (!isDemoMode())
     return new NextResponse(null, { status: 404 });
   try {
     await completeDemoRun(

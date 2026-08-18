@@ -20,7 +20,7 @@ import {
   type RunExecutionRecord,
 } from "../../../worker/src/execute-run";
 
-import { isDemoMode } from "./auth";
+import { isDemoMode } from "./demo-mode";
 import { createClient } from "./supabase/server";
 import type { TimelineEvent, TimelineStep } from "@/features/runs/run-timeline";
 import { listDemoMemories, saveDemoRetrieval } from "./demo-memory-store";
@@ -438,7 +438,7 @@ export async function completeDemoRun(
   runId: string,
   mode: "normal" | "recovery" = "normal",
 ) {
-  if (!isDemoMode() || process.env.NODE_ENV === "production")
+  if (!isDemoMode())
     throw new Error("Not found");
   const run = demoRuns.get(runId);
   if (!run) throw new Error("Run not found");
@@ -635,6 +635,10 @@ export async function completeDemoRun(
     },
     async completeQueueItem() {
       run.queueStatus = "completed";
+      touch();
+    },
+    async acknowledgeTerminalQueueItem(_fence, status) {
+      run.queueStatus = status === "failed" ? "dead" : "completed";
       touch();
     },
   };

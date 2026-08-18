@@ -7,7 +7,8 @@ import {
   type Team,
 } from "@agent-os/domain";
 
-import { DEMO_OWNER_ID, isDemoMode } from "./auth";
+import { DEMO_OWNER_ID } from "./auth";
+import { isDemoMode } from "./demo-mode";
 import { createClient } from "./supabase/server";
 
 export interface AgentDefinitionRepository {
