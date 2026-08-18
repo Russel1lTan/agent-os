@@ -1,0 +1,11 @@
+node_modules/
+**/.next/
+**/dist/
+coverage/
+playwright-report/
+test-results/
+.superpowers/
+.worktrees/
+supabase/.temp/
+**/*.tsbuildinfo
+package-lock.json
