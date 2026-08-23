@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createAgentDefinitionRepository,
+  createSkillDefinitionRepository,
+} from "./definition-repositories";
+import {
   completeDemoRun,
   loadRunDetail,
   mapCollaborationMessages,
@@ -112,6 +116,39 @@ describe("demo collaboration schema compatibility", () => {
     ).toBe(true);
   });
 
+  it("executes a demo team whose selected agent has a linked skill", async () => {
+    enableDemo();
+    const agents = await createAgentDefinitionRepository();
+    const skills = await createSkillDefinitionRepository();
+    const researchLead = await agents.findById(
+      ownerId,
+      "11111111-1111-4111-8111-111111111111",
+    );
+    const evidenceReview = await skills.findById(
+      ownerId,
+      "33333333-3333-4333-8333-333333333333",
+    );
+    if (!researchLead || !evidenceReview)
+      throw new Error("Demo fixture missing");
+    const linkedResearchLead = {
+      ...researchLead,
+      skillLinks: [{ skillId: evidenceReview.id, position: 0 }],
+    };
+    await agents.save(linkedResearchLead, researchLead.version);
+
+    try {
+      const runId = await submitTaskRun(ownerId, {
+        teamId,
+        goal: "Execute a skilled deterministic brief",
+        inputTokenBudget: 20_000,
+        memoryBudgetPercent: 15,
+      });
+
+      await expect(completeDemoRun(runId)).resolves.toBeUndefined();
+    } finally {
+      await agents.save(researchLead, linkedResearchLead.version);
+    }
+  });
   it("records each demo completion once in the ordered Timeline", async () => {
     enableDemo();
     const runId = await submitTaskRun(ownerId, {

@@ -23,6 +23,7 @@ import {
 import { isDemoMode } from "./demo-mode";
 import {
   createAgentDefinitionRepository,
+  createSkillDefinitionRepository,
   createTeamDefinitionRepository,
 } from "./definition-repositories";
 import { createClient } from "./supabase/server";
@@ -203,6 +204,7 @@ const demoRuns = ((
 async function snapshotDemoTeam(ownerId: string, teamId: string) {
   const teams = await createTeamDefinitionRepository();
   const agents = await createAgentDefinitionRepository();
+  const skills = await createSkillDefinitionRepository();
   const team = await teams.findById(ownerId, teamId);
   if (!team) throw new Error("Selected team was not found");
   const members = await Promise.all(
@@ -213,7 +215,21 @@ async function snapshotDemoTeam(ownerId: string, teamId: string) {
       return agent;
     }),
   );
-  return createRunSnapshot({ team, agents: members, skills: [] });
+  const selectedSkills = await Promise.all(
+    [
+      ...new Set(
+        members.flatMap((agent) =>
+          agent.skillLinks.map((link) => link.skillId),
+        ),
+      ),
+    ].map(async (skillId) => {
+      const skill = await skills.findById(ownerId, skillId);
+      if (!skill)
+        throw new Error(`Selected agent skill ${skillId} was not found`);
+      return skill;
+    }),
+  );
+  return createRunSnapshot({ team, agents: members, skills: selectedSkills });
 }
 export async function loadRunHistory(
   ownerId: string,
