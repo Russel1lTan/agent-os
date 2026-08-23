@@ -29,6 +29,20 @@ const RESEARCHER_ID = "20000000-0000-4000-8000-000000000002";
 const EDITOR_ID = "20000000-0000-4000-8000-000000000003";
 const TEAM_ID = "30000000-0000-4000-8000-000000000001";
 const RUN_ID = "60000000-0000-4000-8000-000000000001";
+const DURABLE_STEP_IDS: Record<string, string> = {
+  research: "80000000-0000-4000-8000-000000000001",
+  editorial: "80000000-0000-4000-8000-000000000002",
+  outline: "80000000-0000-4000-8000-000000000003",
+  review: "80000000-0000-4000-8000-000000000004",
+};
+
+function durableIdFor(planStepKey: string): string {
+  const durableId = DURABLE_STEP_IDS[planStepKey];
+  if (durableId === undefined) {
+    throw new Error(`No test durable ID for ${planStepKey}`);
+  }
+  return durableId;
+}
 
 function agent(id: string, name: string): Agent {
   return {
@@ -118,7 +132,14 @@ class InMemoryRunStore implements ExecuteRunStore {
   finalOutput: string | null = null;
   recoveryState: {
     plan: unknown;
-    steps: Array<{ id: string; status: string; output: string | null }>;
+    steps: Array<{
+      id: string;
+      durableId?: string;
+      status: string;
+      output: string | null;
+      summary?: string | null;
+    }>;
+    messages?: ExecutionMessage[];
   } | null = null;
 
   constructor(readonly run: RunExecutionRecord) {}
@@ -132,10 +153,30 @@ class InMemoryRunStore implements ExecuteRunStore {
   }
 
   async loadRecoveryState() {
+    if (this.recoveryState === null && this.plan !== null) {
+      const steps = (this.plan as { steps: Array<{ id: string }> }).steps.map(
+        (step) => ({
+          id: step.id,
+          durableId: durableIdFor(step.id),
+          status: "pending",
+          output: null,
+          summary: null,
+        }),
+      );
+      this.recoveryState = { plan: this.plan, steps };
+    }
     if (this.recoveryState === null) {
       throw new Error("No durable recovery state");
     }
-    return this.recoveryState;
+    return {
+      ...this.recoveryState,
+      steps: this.recoveryState.steps.map((step) => ({
+        ...step,
+        summary: step.summary ?? null,
+        durableId: step.durableId ?? durableIdFor(step.id),
+      })),
+      messages: this.recoveryState.messages ?? [...this.messages],
+    };
   }
 
   async transition(
@@ -160,6 +201,12 @@ class InMemoryRunStore implements ExecuteRunStore {
   }
 
   private recordMessage(message: ExecutionMessage): void {
+    if (
+      message.stepId !== null &&
+      !Object.values(DURABLE_STEP_IDS).includes(message.stepId)
+    ) {
+      throw new Error(`Message used plan step key as UUID: ${message.stepId}`);
+    }
     if (!this.messages.some((item) => item.messageKey === message.messageKey)) {
       this.messages.push(message);
     }
@@ -180,7 +227,13 @@ class InMemoryRunStore implements ExecuteRunStore {
     output: string,
     message: ExecutionMessage,
   ): Promise<void> {
-    await this.completeStep(fence, runId, stepId, output);
+    const planStepKey = Object.entries(DURABLE_STEP_IDS).find(
+      ([, durableId]) => durableId === stepId,
+    )?.[0];
+    if (planStepKey === undefined) {
+      throw new Error(`Step completion used plan step key as UUID: ${stepId}`);
+    }
+    await this.completeStep(fence, runId, planStepKey, output);
     this.recordMessage(message);
     this.atomicStepMessageKeys.push(message.messageKey);
   }
@@ -194,6 +247,8 @@ class InMemoryRunStore implements ExecuteRunStore {
     await this.saveFinalOutput(fence, runId, output);
     this.recordMessage(message);
     this.atomicRunMessageKeys.push(message.messageKey);
+    this.run.state = transitionRun(this.run.state, { type: "COMPLETE" });
+    this.events.push("run_completed");
   }
 
   async startStep(): Promise<void> {
@@ -458,6 +513,177 @@ describe("executeClaimedRun", () => {
     expect(store.finalOutput).toBe("Final answer");
   });
 
+  it("replays durable result and review messages without repeating model work", async () => {
+    const runtime = new FakeRuntime([
+      { output: "Final from recovered work", summary: "Final summary" },
+    ]);
+    const record = executionRecord();
+    record.state = { status: "running", version: 4 };
+    const store = new InMemoryRunStore(record);
+    const durableMessages: ExecutionMessage[] = [
+      {
+        messageKey: "step:research:result:0",
+        stepId: DURABLE_STEP_IDS.research!,
+        senderKind: "agent",
+        senderAgentId: RESEARCHER_ID,
+        recipientAgentIds: [COORDINATOR_ID],
+        messageType: "result",
+        content: "Durable evidence",
+        summary: "Durable evidence summary",
+        metadata: { attempt: 0 },
+      },
+      {
+        messageKey: "step:research:review",
+        stepId: DURABLE_STEP_IDS.research!,
+        senderKind: "coordinator",
+        senderAgentId: COORDINATOR_ID,
+        recipientAgentIds: [RESEARCHER_ID],
+        messageType: "review",
+        content: "Decision: accept\nFeedback: Ready",
+        summary: "Accepted",
+        metadata: { decision: "accept", feedback: "Ready" },
+      },
+    ];
+    store.messages.push(...durableMessages);
+    store.recoveryState = {
+      plan: {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research",
+            completionCriteria: "Return evidence",
+            dependsOn: [],
+          },
+        ],
+      },
+      steps: [
+        {
+          id: "research",
+          durableId: DURABLE_STEP_IDS.research!,
+          status: "running",
+          output: null,
+          summary: null,
+        },
+      ],
+      messages: durableMessages,
+    };
+
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      {
+        id: "70000000-0000-4000-8000-000000000091",
+        ownerId: OWNER_ID,
+        runId: RUN_ID,
+        stepId: null,
+        idempotencyKey: `run:${RUN_ID}:message-recovery`,
+        attemptCount: 2,
+        leaseOwner: "worker-recovery",
+        leaseToken: "90000000-0000-4000-8000-000000000091",
+        executionId: "a0000000-0000-4000-8000-000000000091",
+        leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        leaseRemainingMs: 60_000,
+        payload: {},
+      },
+    );
+
+    expect(runtime.requestCount).toBe(1);
+    expect(store.outputs.get("research")).toBe("Durable evidence");
+    expect(
+      store.messages.filter((message) =>
+        message.messageKey.includes("research"),
+      ),
+    ).toHaveLength(3);
+    expect(
+      store.events.filter((event) => event === "run_completed"),
+    ).toHaveLength(1);
+  });
+
+  it("uses the durable accepted structured summary for recovered dependencies", async () => {
+    const fullOutput = `FULL-OUTPUT-SECRET-${"x".repeat(400)}`;
+    const runtime = new RecordingFakeRuntime([
+      { output: "Edited answer", summary: "Edited answer summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
+      { output: "Final answer", summary: "Final summary" },
+    ]);
+    const record = executionRecord();
+    record.state = { status: "running", version: 4 };
+    const store = new InMemoryRunStore(record);
+    const acceptedResult: ExecutionMessage = {
+      messageKey: "step:research:result:0",
+      stepId: DURABLE_STEP_IDS.research!,
+      senderKind: "agent",
+      senderAgentId: RESEARCHER_ID,
+      recipientAgentIds: [COORDINATOR_ID],
+      messageType: "result",
+      content: fullOutput,
+      summary: "Durable accepted evidence summary",
+      metadata: { attempt: 0 },
+    };
+    store.messages.push(acceptedResult);
+    store.recoveryState = {
+      plan: {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research",
+            completionCriteria: "Return evidence",
+            dependsOn: [],
+          },
+          {
+            id: "editorial",
+            agentId: EDITOR_ID,
+            objective: "Edit",
+            completionCriteria: "Use evidence",
+            dependsOn: ["research"],
+          },
+        ],
+      },
+      steps: [
+        {
+          id: "research",
+          durableId: DURABLE_STEP_IDS.research!,
+          status: "completed",
+          output: fullOutput,
+          summary: "Durable accepted evidence summary",
+        },
+        {
+          id: "editorial",
+          durableId: DURABLE_STEP_IDS.editorial!,
+          status: "pending",
+          output: null,
+          summary: null,
+        },
+      ],
+      messages: [acceptedResult],
+    };
+
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      {
+        id: "70000000-0000-4000-8000-000000000092",
+        ownerId: OWNER_ID,
+        runId: RUN_ID,
+        stepId: null,
+        idempotencyKey: `run:${RUN_ID}:summary-recovery`,
+        attemptCount: 2,
+        leaseOwner: "worker-recovery",
+        leaseToken: "90000000-0000-4000-8000-000000000092",
+        executionId: "a0000000-0000-4000-8000-000000000092",
+        leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        leaseRemainingMs: 60_000,
+        payload: {},
+      },
+    );
+
+    const editorPrompt = runtime.requests[0]!.messages.at(-1)!.content;
+    expect(editorPrompt).toContain(
+      "Accepted dependency summaries:\nresearch: Durable accepted evidence summary",
+    );
+    expect(editorPrompt).not.toContain("FULL-OUTPUT-SECRET");
+  });
+
   it.each(["completed", "cancelled", "failed"] as const)(
     "idempotently acknowledges a reclaimed %s run without model work",
     async (status) => {
@@ -618,7 +844,12 @@ describe("executeClaimedRun", () => {
         ],
       },
       steps: [
-        { id: "outline", status: "completed", output: "Durable outline" },
+        {
+          id: "outline",
+          status: "completed",
+          output: "Durable outline",
+          summary: "Durable outline summary",
+        },
         { id: "research", status: "running", output: "Partial research" },
         { id: "review", status: "pending", output: null },
       ],
@@ -715,6 +946,7 @@ describe("executeClaimedRun", () => {
                   id: "research",
                   status: "completed",
                   output: "Durable evidence",
+                  summary: "Durable evidence summary",
                 },
               ]
             : [{ id: "research", status: "pending", output: null }],
@@ -774,7 +1006,12 @@ describe("executeClaimedRun", () => {
         ],
       },
       steps: [
-        { id: "research", status: "completed", output: "Research result" },
+        {
+          id: "research",
+          status: "completed",
+          output: "Research result",
+          summary: "Research result summary",
+        },
         { id: "review", status: "running", output: "Partial review" },
       ],
     };

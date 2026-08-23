@@ -193,6 +193,7 @@ class InMemoryStore implements ExecuteRunStore {
   readonly usageRecords: Array<Record<string, unknown>> = [];
   readonly outputs = new Map<string, string>();
   readonly messages: ExecutionMessage[] = [];
+  readonly durableStepIds = new Map<string, string>();
   plan: unknown = null;
   finalOutput: string | null = null;
 
@@ -203,11 +204,27 @@ class InMemoryStore implements ExecuteRunStore {
   async isIdempotencyComplete() {
     return false;
   }
-  async loadRecoveryState(): Promise<{
-    plan: unknown;
-    steps: Array<{ id: string; status: string; output: string | null }>;
-  }> {
-    throw new Error("No recovery state");
+  async loadRecoveryState() {
+    if (this.plan === null) throw new Error("No recovery state");
+    return {
+      plan: this.plan,
+      steps: [...this.durableStepIds].map(([id, durableId]) => ({
+        id,
+        durableId,
+        status: this.outputs.has(id) ? "completed" : "pending",
+        output: this.outputs.get(id) ?? null,
+        summary:
+          this.messages
+            .toReversed()
+            .find(
+              (message) =>
+                message.stepId === durableId &&
+                (message.messageType === "result" ||
+                  message.messageType === "revision"),
+            )?.summary ?? null,
+      })),
+      messages: [...this.messages],
+    };
   }
   async transition(
     _fence: unknown,
@@ -235,6 +252,14 @@ class InMemoryStore implements ExecuteRunStore {
   }
   async savePlan(_fence: unknown, _runId: string, plan: unknown) {
     this.plan = plan;
+    for (const [index, step] of (
+      plan as { steps: Array<{ id: string }> }
+    ).steps.entries()) {
+      this.durableStepIds.set(
+        step.id,
+        `80000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      );
+    }
   }
   private recordMessage(message: ExecutionMessage): void {
     if (!this.messages.some((item) => item.messageKey === message.messageKey)) {
@@ -255,7 +280,13 @@ class InMemoryStore implements ExecuteRunStore {
     output: string,
     message: ExecutionMessage,
   ) {
-    await this.completeStep(fence, runId, stepId, output);
+    const planStepKey = [...this.durableStepIds].find(
+      ([, durableId]) => durableId === stepId,
+    )?.[0];
+    if (planStepKey === undefined) {
+      throw new Error(`Unknown durable step ${stepId}`);
+    }
+    await this.completeStep(fence, runId, planStepKey, output);
     this.recordMessage(message);
   }
   async completeRunWithMessage(
@@ -266,6 +297,10 @@ class InMemoryStore implements ExecuteRunStore {
   ) {
     await this.saveFinalOutput(fence, runId, output);
     this.recordMessage(message);
+    this.run.state = {
+      status: "completed",
+      version: this.run.state.version + 1,
+    };
   }
   async startStep() {}
   async completeStep(

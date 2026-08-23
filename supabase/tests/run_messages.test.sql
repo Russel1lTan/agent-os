@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, private, extensions;
 
-select plan(39);
+select plan(46);
 
 insert into auth.users (id, email)
 values
@@ -63,13 +63,14 @@ values (
 );
 
 insert into public.runs (
-  id, owner_id, task_id, config_snapshot, input_token_budget, memory_budget_percent, status
+  id, owner_id, task_id, config_snapshot, plan, input_token_budget, memory_budget_percent, status
 )
 values (
   '60000000-0000-4000-8000-000000000120',
   '10000000-0000-4000-8000-000000000120',
   '40000000-0000-4000-8000-000000000120',
   '{}',
+  '{"steps":[]}'::jsonb,
   1000,
   15,
   'running'
@@ -89,6 +90,16 @@ values (
   'Find primary evidence',
   'Return a concise evidence summary',
   'research'
+), (
+  '50000000-0000-4000-8000-000000000121',
+  '10000000-0000-4000-8000-000000000120',
+  '60000000-0000-4000-8000-000000000120',
+  '20000000-0000-4000-8000-000000000120',
+  1,
+  'execution',
+  'Verify primary evidence',
+  'Accept the durable result',
+  'verification'
 );
 
 insert into public.queue_items (
@@ -162,6 +173,41 @@ select is(
   'a duplicate message key creates no second message'
 );
 
+select lives_ok(
+  $$select private.append_execution_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '{"messageKey":"step:verification:result:0","stepId":"50000000-0000-4000-8000-000000000121","senderKind":"agent","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"result","content":"Verified evidence.","summary":"Verified evidence summary.","metadata":{"attempt":0}}'::jsonb
+  )$$,
+  'an Agent result may be visible before Coordinator review finishes'
+);
+select lives_ok(
+  $$select private.complete_execution_step_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '50000000-0000-4000-8000-000000000121',
+    'Verified evidence.',
+    '{"messageKey":"step:verification:result:0","stepId":"50000000-0000-4000-8000-000000000121","senderKind":"agent","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"result","content":"Verified evidence.","summary":"Verified evidence summary.","metadata":{"attempt":0}}'::jsonb
+  )$$,
+  'atomic acceptance reuses an identical pre-persisted result'
+);
+select is(
+  (select status from public.run_steps where id = '50000000-0000-4000-8000-000000000121'),
+  'completed',
+  'the pre-persisted result completes its durable step'
+);
+select is(
+  (select count(*)::integer
+   from public.run_events
+   where run_id = '60000000-0000-4000-8000-000000000120'
+     and step_id = '50000000-0000-4000-8000-000000000121'
+     and event_type = 'step_completed'),
+  1,
+  'accepting a pre-persisted result emits exactly one completion event'
+);
+
 select throws_ok(
   $$update public.run_messages set content = 'changed'$$,
   '55000',
@@ -223,6 +269,38 @@ select is(
   (select output from public.run_steps where id = '50000000-0000-4000-8000-000000000120'),
   'Primary evidence dated 2026-08-24.',
   'a conflicting completed-step retry leaves the accepted output unchanged'
+);
+
+select is(
+  private.load_execution_recovery(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120'
+  ) #>> '{steps,0,durableId}',
+  '50000000-0000-4000-8000-000000000120',
+  'recovery returns the durable run_steps UUID separately from the plan key'
+);
+select is(
+  private.load_execution_recovery(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120'
+  ) #>> '{steps,0,summary}',
+  'Dated primary evidence.',
+  'recovery returns the accepted structured summary instead of deriving it from output'
+);
+select ok(
+  exists (
+    select 1
+    from jsonb_array_elements(
+      private.load_execution_recovery(
+        '70000000-0000-4000-8000-000000000120',
+        '90000000-0000-4000-8000-000000000120'
+      ) -> 'messages'
+    ) message
+    where message ->> 'messageKey' = 'step:verification:result:0'
+      and message ->> 'stepId' = '50000000-0000-4000-8000-000000000121'
+      and message ->> 'summary' = 'Verified evidence summary.'
+  ),
+  'recovery returns durable collaboration messages for phase replay'
 );
 
 update public.runs set status = 'pause_requested'
@@ -384,7 +462,7 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000120', true);
 select is(
   (select count(*)::integer from public.run_messages),
-  3,
+  4,
   'the owner can read their Run messages'
 );
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000121', true);

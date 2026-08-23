@@ -44,7 +44,14 @@ type ControlSettlementRow = {
 type RecoveryRow = {
   recovery: {
     plan: unknown;
-    steps: Array<{ id: string; status: string; output: string | null }>;
+    steps: Array<{
+      id: string;
+      durableId: string;
+      status: string;
+      output: string | null;
+      summary: string | null;
+    }>;
+    messages: ExecutionMessage[];
   } | null;
 };
 

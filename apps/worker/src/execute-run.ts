@@ -72,7 +72,14 @@ export interface ExecuteRunStore {
   isIdempotencyComplete(key: string): Promise<boolean>;
   loadRecoveryState(fence: ExecutionFence): Promise<{
     plan: unknown;
-    steps: Array<{ id: string; status: string; output: string | null }>;
+    steps: Array<{
+      id: string;
+      durableId: string;
+      status: string;
+      output: string | null;
+      summary: string | null;
+    }>;
+    messages: ExecutionMessage[];
   }>;
   transition(
     fence: ExecutionFence,
@@ -407,6 +414,83 @@ function collaborationRecipients(
     .map((member) => member.agentId);
 }
 
+function durableStepId(
+  durableIds: ReadonlyMap<string, string>,
+  planStepKey: string,
+): string {
+  const id = durableIds.get(planStepKey);
+  if (id === undefined) {
+    throw new Error(`Durable step ${planStepKey} was not found`);
+  }
+  return id;
+}
+
+function durableMessage(
+  messages: ReadonlyMap<string, ExecutionMessage>,
+  messageKey: string,
+  expected: {
+    stepId: string;
+    senderAgentId: string;
+    messageType: ExecutionMessage["messageType"];
+  },
+): ExecutionMessage | null {
+  const message = messages.get(messageKey);
+  if (message === undefined) return null;
+  if (
+    message.stepId !== expected.stepId ||
+    message.senderAgentId !== expected.senderAgentId ||
+    message.messageType !== expected.messageType
+  ) {
+    throw new Error(
+      `Durable message ${messageKey} does not match its execution phase`,
+    );
+  }
+  return message;
+}
+
+function agentResultFromMessage(
+  messages: ReadonlyMap<string, ExecutionMessage>,
+  messageKey: string,
+  stepId: string,
+  agentId: string,
+  messageType: "result" | "revision",
+) {
+  const message = durableMessage(messages, messageKey, {
+    stepId,
+    senderAgentId: agentId,
+    messageType,
+  });
+  return message === null
+    ? null
+    : {
+        value: AgentStepResultSchema.parse({
+          output: message.content,
+          summary: message.summary,
+        }),
+        message,
+      };
+}
+
+function reviewFromMessage(
+  messages: ReadonlyMap<string, ExecutionMessage>,
+  messageKey: string,
+  stepId: string,
+  coordinatorId: string,
+) {
+  const message = durableMessage(messages, messageKey, {
+    stepId,
+    senderAgentId: coordinatorId,
+    messageType: "review",
+  });
+  return message === null
+    ? null
+    : CoordinatorReviewSchema.parse({
+        decision: message.metadata.decision,
+        feedback: message.metadata.feedback,
+        summary: message.summary,
+      });
+}
+
 export async function executeClaimedRun(
   dependencies: ExecuteRunDependencies,
   queueItem: QueueItem,
@@ -449,12 +533,16 @@ export async function executeClaimedRun(
 
   let plan: ReturnType<typeof validateCoordinatorPlan>;
   let recovered: ReturnType<typeof recoverExecutionState> | null = null;
+  let recoveryState: Awaited<
+    ReturnType<ExecuteRunStore["loadRecoveryState"]>
+  > | null = null;
   if (
     run.state.status === "ready" ||
     run.state.status === "running" ||
     run.state.status === "synthesizing"
   ) {
     const state = await store.loadRecoveryState(fence);
+    recoveryState = state;
     plan = validateCoordinatorPlan(state.plan, run.snapshot);
     recovered = recoverExecutionState(plan.steps, state.steps);
     if (
@@ -574,14 +662,25 @@ export async function executeClaimedRun(
       return;
   }
 
+  recoveryState ??= await store.loadRecoveryState(fence);
+  const durableStepIds = new Map(
+    recoveryState.steps.map((step) => [step.id, step.durableId]),
+  );
+  const durableMessages = new Map(
+    recoveryState.messages.map((message) => [message.messageKey, message]),
+  );
   const completedOutputs =
     recovered?.completedOutputs ?? new Map<string, string>();
-  const acceptedSummaries = new Map<string, string>(
-    [...completedOutputs].map(([stepId, output]) => [
-      stepId,
-      messageSummary(output),
-    ]),
-  );
+  const acceptedSummaries = new Map<string, string>();
+  for (const step of recoveryState.steps) {
+    if (!completedOutputs.has(step.id)) continue;
+    if (step.summary === null || step.summary.trim().length === 0) {
+      throw new Error(
+        `Completed step ${step.id} is missing its durable accepted summary`,
+      );
+    }
+    acceptedSummaries.set(step.id, step.summary);
+  }
   if (run.state.status === "running") {
     for (const step of plan.steps) {
       if (completedOutputs.has(step.id)) continue;
@@ -596,13 +695,14 @@ export async function executeClaimedRun(
           (dependency) => `${dependency}: ${acceptedSummaries.get(dependency)}`,
         )
         .join("\n");
+      const persistedStepId = durableStepId(durableStepIds, step.id);
 
       assertExecutionActive(signal);
       if (await stopIfRequested(store, run, fence)) return;
       await store.startStep(fence, run.id, step.id, step.agentId);
       await store.appendMessage(fence, run.id, {
         messageKey: `step:${step.id}:delegation`,
-        stepId: step.id,
+        stepId: persistedStepId,
         senderKind: "coordinator",
         senderAgentId: coordinator.id,
         recipientAgentIds: [agent.id],
@@ -619,97 +719,126 @@ export async function executeClaimedRun(
         summary: messageSummary(step.objective),
         metadata: { dependsOn: step.dependsOn },
       });
-      const executionContext = await buildContext(run, memory, {
-        agentId: agent.id,
-        stepId: step.id,
-        beforeGoal: [
-          `Objective: ${step.objective}`,
-          `Completion criteria: ${step.completionCriteria}`,
-          dependenciesText
-            ? `Accepted dependency summaries:\n${dependenciesText}`
-            : "",
-        ],
-      });
-      assertExecutionActive(signal);
-      if (await stopIfRequested(store, run, fence)) return;
-      const initialResult = await runtime.generate({
-        purpose: "execution",
-        ...runtimeParameters(run.snapshot, agent.id),
-        schema: AgentStepResultSchema,
-        ...(signal === undefined ? {} : { signal }),
-        messages: [
-          ...instructionStack(run.snapshot, agent.id),
-          { role: "user", content: executionContext.content },
-        ],
-        onAttempt: (attempt) =>
-          persistAttempt(
-            audits,
-            fence,
-            run,
-            step.id,
-            `step:${step.id}:execution:0`,
-            agent.model.model,
-            executionContext,
-            attempt,
-          ),
-      });
-      assertExecutionActive(signal);
-      const initialMessage: ExecutionMessage = {
-        messageKey: `step:${step.id}:result:0`,
-        stepId: step.id,
-        senderKind: "agent",
-        senderAgentId: agent.id,
-        recipientAgentIds: [coordinator.id],
-        messageType: "result",
-        content: initialResult.value.output,
-        summary: initialResult.value.summary,
-        metadata: { attempt: 0 },
-      };
-      await store.appendMessage(fence, run.id, initialMessage);
+      const initialKey = `step:${step.id}:result:0`;
+      let initialResult = agentResultFromMessage(
+        durableMessages,
+        initialKey,
+        persistedStepId,
+        agent.id,
+        "result",
+      );
+      if (initialResult === null) {
+        const executionContext = await buildContext(run, memory, {
+          agentId: agent.id,
+          stepId: step.id,
+          beforeGoal: [
+            `Objective: ${step.objective}`,
+            `Completion criteria: ${step.completionCriteria}`,
+            dependenciesText
+              ? `Accepted dependency summaries:\n${dependenciesText}`
+              : "",
+          ],
+        });
+        assertExecutionActive(signal);
+        if (await stopIfRequested(store, run, fence)) return;
+        const generated = await runtime.generate({
+          purpose: "execution",
+          ...runtimeParameters(run.snapshot, agent.id),
+          schema: AgentStepResultSchema,
+          ...(signal === undefined ? {} : { signal }),
+          messages: [
+            ...instructionStack(run.snapshot, agent.id),
+            { role: "user", content: executionContext.content },
+          ],
+          onAttempt: (attempt) =>
+            persistAttempt(
+              audits,
+              fence,
+              run,
+              step.id,
+              `step:${step.id}:execution:0`,
+              agent.model.model,
+              executionContext,
+              attempt,
+            ),
+        });
+        assertExecutionActive(signal);
+        const message: ExecutionMessage = {
+          messageKey: initialKey,
+          stepId: persistedStepId,
+          senderKind: "agent",
+          senderAgentId: agent.id,
+          recipientAgentIds: [coordinator.id],
+          messageType: "result",
+          content: generated.value.output,
+          summary: generated.value.summary,
+          metadata: { attempt: 0 },
+        };
+        await store.appendMessage(fence, run.id, message);
+        durableMessages.set(initialKey, message);
+        initialResult = { value: generated.value, message };
+      }
+      const initialMessage = initialResult.message;
       if (await stopIfRequested(store, run, fence)) return;
 
-      const reviewContent = [
-        `Objective: ${step.objective}`,
-        `Completion criteria: ${step.completionCriteria}`,
-        `Candidate output: ${initialResult.value.output}`,
-      ].join("\n");
-      const reviewContext = directContext(reviewContent);
-      const review = await runtime.generate({
-        purpose: "review",
-        ...runtimeParameters(run.snapshot, coordinator.id),
-        schema: CoordinatorReviewSchema,
-        ...(signal === undefined ? {} : { signal }),
-        messages: [
-          ...instructionStack(run.snapshot, coordinator.id),
-          { role: "user", content: reviewContext.content },
-        ],
-        onAttempt: (attempt) =>
-          persistAttempt(
-            audits,
-            fence,
-            run,
-            step.id,
-            `step:${step.id}:review`,
-            coordinator.model.model,
-            reviewContext,
-            attempt,
-          ),
-      });
-      assertExecutionActive(signal);
-      await store.appendMessage(fence, run.id, {
-        messageKey: `step:${step.id}:review`,
-        stepId: step.id,
-        senderKind: "coordinator",
-        senderAgentId: coordinator.id,
-        recipientAgentIds: [agent.id],
-        messageType: "review",
-        content: [
-          `Decision: ${review.value.decision}`,
-          `Feedback: ${review.value.feedback}`,
-        ].join("\n"),
-        summary: review.value.summary,
-        metadata: { decision: review.value.decision },
-      });
+      const reviewKey = `step:${step.id}:review`;
+      let reviewValue = reviewFromMessage(
+        durableMessages,
+        reviewKey,
+        persistedStepId,
+        coordinator.id,
+      );
+      if (reviewValue === null) {
+        const reviewContent = [
+          `Objective: ${step.objective}`,
+          `Completion criteria: ${step.completionCriteria}`,
+          `Candidate output: ${initialResult.value.output}`,
+        ].join("\n");
+        const reviewContext = directContext(reviewContent);
+        const generated = await runtime.generate({
+          purpose: "review",
+          ...runtimeParameters(run.snapshot, coordinator.id),
+          schema: CoordinatorReviewSchema,
+          ...(signal === undefined ? {} : { signal }),
+          messages: [
+            ...instructionStack(run.snapshot, coordinator.id),
+            { role: "user", content: reviewContext.content },
+          ],
+          onAttempt: (attempt) =>
+            persistAttempt(
+              audits,
+              fence,
+              run,
+              step.id,
+              reviewKey,
+              coordinator.model.model,
+              reviewContext,
+              attempt,
+            ),
+        });
+        assertExecutionActive(signal);
+        const message: ExecutionMessage = {
+          messageKey: reviewKey,
+          stepId: persistedStepId,
+          senderKind: "coordinator",
+          senderAgentId: coordinator.id,
+          recipientAgentIds: [agent.id],
+          messageType: "review",
+          content: [
+            `Decision: ${generated.value.decision}`,
+            `Feedback: ${generated.value.feedback}`,
+          ].join("\n"),
+          summary: generated.value.summary,
+          metadata: {
+            decision: generated.value.decision,
+            feedback: generated.value.feedback,
+          },
+        };
+        await store.appendMessage(fence, run.id, message);
+        durableMessages.set(reviewKey, message);
+        reviewValue = generated.value;
+      }
+      const review = { value: reviewValue };
       if (await stopIfRequested(store, run, fence)) return;
 
       let acceptedResult = initialResult.value;
@@ -747,7 +876,7 @@ export async function executeClaimedRun(
         acceptedResult = revision.value;
         acceptedMessage = {
           messageKey: `step:${step.id}:result:1`,
-          stepId: step.id,
+          stepId: persistedStepId,
           senderKind: "agent",
           senderAgentId: agent.id,
           recipientAgentIds: [coordinator.id],
@@ -762,7 +891,7 @@ export async function executeClaimedRun(
       await store.completeStepWithMessage(
         fence,
         run.id,
-        step.id,
+        persistedStepId,
         acceptedResult.output,
         acceptedMessage,
       );
@@ -848,15 +977,5 @@ export async function executeClaimedRun(
     synthesis.value.output,
     finalMessage,
   );
-  if (
-    await transitionAtSafeBoundary(
-      store,
-      run,
-      fence,
-      { type: "COMPLETE" },
-      "run_completed",
-    )
-  )
-    return;
   await store.completeQueueItem(fence, queueItem.idempotencyKey);
 }

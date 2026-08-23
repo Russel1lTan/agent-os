@@ -171,8 +171,15 @@ describe("SupabaseExecutionStore", () => {
           recovery: {
             plan: { steps: [{ id: "research", dependsOn: [] }] },
             steps: [
-              { id: "research", status: "completed", output: "Evidence" },
+              {
+                id: "research",
+                durableId: STEP_ID,
+                status: "completed",
+                output: "Evidence",
+                summary: "Concise evidence handoff.",
+              },
             ],
+            messages: [MESSAGE],
           },
         },
       ],
@@ -181,7 +188,16 @@ describe("SupabaseExecutionStore", () => {
 
     await expect(store.loadRecoveryState(FENCE)).resolves.toEqual({
       plan: { steps: [{ id: "research", dependsOn: [] }] },
-      steps: [{ id: "research", status: "completed", output: "Evidence" }],
+      steps: [
+        {
+          id: "research",
+          durableId: STEP_ID,
+          status: "completed",
+          output: "Evidence",
+          summary: "Concise evidence handoff.",
+        },
+      ],
+      messages: [MESSAGE],
     });
     expect(executor.statements[0]).toMatchObject({
       text: expect.stringContaining("private.load_execution_recovery"),
