@@ -25,6 +25,7 @@ import {
 import { isDemoMode } from "./demo-mode";
 import { createClient } from "./supabase/server";
 import type { TimelineEvent, TimelineStep } from "@/features/runs/run-timeline";
+import type { CollaborationMessage } from "@/features/runs/collaboration-chat";
 import { listDemoMemories, saveDemoRetrieval } from "./demo-memory-store";
 
 export type UsageRecord = {
@@ -42,6 +43,7 @@ export type RunDetail = {
   memoryBudgetPercent: number;
   finalOutput: string | null;
   events: TimelineEvent[];
+  messages: CollaborationMessage[];
   steps: TimelineStep[];
   usage: UsageRecord[];
   memoryScopes: Array<
@@ -245,11 +247,84 @@ export async function loadRunHistory(
   if (error) throw new Error(error.message);
   return mapRunHistory((data ?? []) as Record<string, unknown>[]);
 }
+type FrozenAgentSnapshot = Readonly<{
+  id: string;
+  name: string;
+  avatar?: string | null;
+}>;
+
+type RunSnapshotView = Readonly<{
+  agents?: readonly FrozenAgentSnapshot[];
+  team?: Readonly<{ id?: string }>;
+}>;
+
+function avatarFor(agent: FrozenAgentSnapshot) {
+  if (agent.avatar?.trim()) return agent.avatar;
+  return (
+    agent.name
+      .split(/\s+/)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "?"
+  );
+}
+
+export function mapCollaborationMessages(
+  rows: readonly Record<string, unknown>[],
+  snapshot: RunSnapshotView | null,
+): CollaborationMessage[] {
+  const agents = new Map(
+    (snapshot?.agents ?? []).map((agent) => [agent.id, agent]),
+  );
+  const identityFor = (id: string) => {
+    const agent = agents.get(id);
+    return agent
+      ? { id: agent.id, name: agent.name, avatar: avatarFor(agent) }
+      : { id, name: "Unknown agent", avatar: "?" };
+  };
+
+  return rows
+    .map((row) => {
+      const senderKind =
+        row.sender_kind as CollaborationMessage["sender"]["kind"];
+      const senderId =
+        typeof row.sender_agent_id === "string" ? row.sender_agent_id : null;
+      const sender =
+        senderKind === "system" || senderId === null
+          ? { kind: "system" as const, id: null, name: "System", avatar: "OS" }
+          : { kind: senderKind, ...identityFor(senderId) };
+      const recipientIds = Array.isArray(row.recipient_agent_ids)
+        ? row.recipient_agent_ids.filter(
+            (recipient): recipient is string => typeof recipient === "string",
+          )
+        : [];
+
+      return {
+        sequence: Number(row.sequence),
+        messageKey: String(row.message_key),
+        stepId: typeof row.step_id === "string" ? row.step_id : null,
+        sender,
+        recipients: recipientIds.map(identityFor),
+        messageType: row.message_type as CollaborationMessage["messageType"],
+        content: String(row.content),
+        summary: String(row.summary),
+        metadata:
+          row.metadata && typeof row.metadata === "object"
+            ? (row.metadata as Record<string, unknown>)
+            : {},
+        createdAt: String(row.created_at),
+      };
+    })
+    .toSorted((left, right) => left.sequence - right.sequence);
+}
+
 export function mapDetail(
   run: Record<string, unknown>,
   events: Record<string, unknown>[],
   steps: Record<string, unknown>[],
   usage: Record<string, unknown>[],
+  messages: Record<string, unknown>[] = [],
 ): RunDetail {
   const task = run.tasks as { goal?: string } | { goal?: string }[] | null;
   const snapshot = run.config_snapshot as {
@@ -275,6 +350,10 @@ export function mapDetail(
       createdAt: String(event.created_at),
       payload: (event.payload ?? {}) as Record<string, unknown>,
     })),
+    messages: mapCollaborationMessages(
+      messages,
+      run.config_snapshot as RunSnapshotView | null,
+    ),
     steps: steps.map((step) => ({
       id: String(step.id),
       position: Number(step.position),
@@ -318,6 +397,7 @@ export async function loadRunDetail(
     { data: events, error: eventError },
     { data: steps, error: stepError },
     { data: usage, error: usageError },
+    { data: messages, error: messageError },
   ] = await Promise.all([
     client
       .from("runs")
@@ -346,17 +426,111 @@ export async function loadRunDetail(
       .select("input_tokens, cached_input_tokens, output_tokens, outcome")
       .eq("owner_id", ownerId)
       .eq("run_id", runId),
+    client
+      .from("run_messages")
+      .select(
+        "sequence, message_key, step_id, sender_kind, sender_agent_id, recipient_agent_ids, message_type, content, summary, metadata, created_at",
+      )
+      .eq("owner_id", ownerId)
+      .eq("run_id", runId)
+      .order("sequence"),
   ]);
-  if (error ?? eventError ?? stepError ?? usageError)
-    throw new Error((error ?? eventError ?? stepError ?? usageError)?.message);
+  if (error ?? eventError ?? stepError ?? usageError ?? messageError)
+    throw new Error(
+      (error ?? eventError ?? stepError ?? usageError ?? messageError)?.message,
+    );
   return run
     ? mapDetail(
         run as Record<string, unknown>,
         (events ?? []) as Record<string, unknown>[],
         (steps ?? []) as Record<string, unknown>[],
         (usage ?? []) as Record<string, unknown>[],
+        (messages ?? []) as Record<string, unknown>[],
       )
     : null;
+}
+
+function nextCursor(current: number, items: readonly { sequence: number }[]) {
+  return items.reduce(
+    (highest, item) => Math.max(highest, item.sequence),
+    current,
+  );
+}
+
+export async function loadRunActivity(
+  ownerId: string,
+  runId: string,
+  eventCursor: number,
+  messageCursor: number,
+) {
+  if (isDemoMode()) {
+    const run = demoRuns.get(runId);
+    if (!run || run.ownerId !== ownerId) return null;
+    const events = run.events
+      .filter((event) => event.sequence > eventCursor)
+      .slice(0, 100);
+    const messages = run.messages
+      .filter((message) => message.sequence > messageCursor)
+      .slice(0, 100);
+    return {
+      events,
+      messages,
+      eventCursor: nextCursor(eventCursor, events),
+      messageCursor: nextCursor(messageCursor, messages),
+    };
+  }
+
+  const client = await createClient();
+  const [
+    { data: run, error: runError },
+    { data: events, error: eventError },
+    { data: messages, error: messageError },
+  ] = await Promise.all([
+    client
+      .from("runs")
+      .select("config_snapshot")
+      .eq("owner_id", ownerId)
+      .eq("id", runId)
+      .maybeSingle(),
+    client
+      .from("run_events")
+      .select("sequence, event_type, created_at, payload")
+      .eq("owner_id", ownerId)
+      .eq("run_id", runId)
+      .gt("sequence", eventCursor)
+      .order("sequence")
+      .limit(100),
+    client
+      .from("run_messages")
+      .select(
+        "sequence, message_key, step_id, sender_kind, sender_agent_id, recipient_agent_ids, message_type, content, summary, metadata, created_at",
+      )
+      .eq("owner_id", ownerId)
+      .eq("run_id", runId)
+      .gt("sequence", messageCursor)
+      .order("sequence")
+      .limit(100),
+  ]);
+  if (runError ?? eventError ?? messageError)
+    throw new Error((runError ?? eventError ?? messageError)?.message);
+  if (!run) return null;
+
+  const mappedEvents: TimelineEvent[] = (events ?? []).map((event) => ({
+    sequence: Number(event.sequence),
+    eventType: String(event.event_type),
+    createdAt: String(event.created_at),
+    payload: (event.payload ?? {}) as Record<string, unknown>,
+  }));
+  const mappedMessages = mapCollaborationMessages(
+    (messages ?? []) as Record<string, unknown>[],
+    run.config_snapshot as RunSnapshotView | null,
+  );
+  return {
+    events: mappedEvents,
+    messages: mappedMessages,
+    eventCursor: nextCursor(eventCursor, mappedEvents),
+    messageCursor: nextCursor(messageCursor, mappedMessages),
+  };
 }
 
 const RECENT_ACTIVITY_MS = 15 * 60 * 1_000;
@@ -544,6 +718,7 @@ export async function submitTaskRun(
           payload: {},
         },
       ],
+      messages: [],
       steps: [],
       usage: [],
       memoryScopes: [
@@ -711,6 +886,7 @@ export async function completeDemoRun(
     ownerId: run.ownerId,
     goal: run.goal,
     state: { status: run.status, version: run.version },
+    durablePlan: mode === "recovery" ? recoveryPlan : null,
     inputTokenBudget: run.inputTokenBudget,
     memoryBudgetPercent: run.memoryBudgetPercent,
     snapshot: createRunSnapshot({ team, agents: [coordinator], skills: [] }),
@@ -722,6 +898,25 @@ export async function completeDemoRun(
   const recordMessage = (message: ExecutionMessage) => {
     if (!messages.some((item) => item.messageKey === message.messageKey)) {
       messages.push(message);
+      const mapped = mapCollaborationMessages(
+        [
+          {
+            sequence: (run.messages.at(-1)?.sequence ?? 0) + 1,
+            message_key: message.messageKey,
+            step_id: message.stepId,
+            sender_kind: message.senderKind,
+            sender_agent_id: message.senderAgentId,
+            recipient_agent_ids: message.recipientAgentIds,
+            message_type: message.messageType,
+            content: message.content,
+            summary: message.summary,
+            metadata: message.metadata,
+            created_at: new Date().toISOString(),
+          },
+        ],
+        { agents: record.snapshot.agents },
+      )[0];
+      if (mapped) run.messages.push(mapped);
     }
   };
   const store: ExecuteRunStore = {
@@ -737,9 +932,20 @@ export async function completeDemoRun(
         plan: recoveryPlan,
         steps: run.steps.map((step) => ({
           id: step.id,
+          durableId: step.id,
           status: step.status,
           output: step.output,
+          summary:
+            run.messages
+              .toSorted((left, right) => right.sequence - left.sequence)
+              .find(
+                (message) =>
+                  message.stepId === step.id &&
+                  (message.messageType === "result" ||
+                    message.messageType === "revision"),
+              )?.summary ?? null,
         })),
+        messages,
       };
     },
     async transition(
@@ -790,7 +996,7 @@ export async function completeDemoRun(
       recordMessage(message);
       touch();
     },
-    async startStep(_fence, _runId, id) {
+    async startStep(_fence, _runId, id, _agentId) {
       run.steps = run.steps.map((step) =>
         step.id === id
           ? {

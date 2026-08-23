@@ -1,7 +1,8 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { RunControls } from "@/features/runs/run-controls";
-import { RunEventStream } from "@/features/runs/run-event-stream";
+import { RunActivity } from "@/features/runs/run-activity";
 import { TokenUsage } from "@/features/runs/token-usage";
 import { saveMemoryAction } from "@/features/memory/actions";
 import { SaveMemoryDialog } from "@/features/memory/save-memory-dialog";
@@ -22,6 +23,9 @@ export default async function RunPage({
     <div className="page-frame">
       <header className="page-header">
         <div>
+          <Link className="back-link" href="/tasks">
+            Back to tasks
+          </Link>
           <h1>Run</h1>
           <p>{detail.goal}</p>
         </div>
@@ -33,8 +37,9 @@ export default async function RunPage({
         />
       </header>
       <div className="run-detail-grid">
-        <RunEventStream
+        <RunActivity
           initialEvents={detail.events}
+          initialMessages={detail.messages}
           runId={detail.id}
           steps={detail.steps}
         />
