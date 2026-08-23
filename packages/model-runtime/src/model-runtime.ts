@@ -6,7 +6,7 @@ export type ModelMessage = {
 };
 
 export type GenerateRequest<T> = {
-  purpose: "planning" | "execution" | "synthesis" | "repair";
+  purpose: "planning" | "execution" | "synthesis" | "repair" | "review";
   model: string;
   temperature?: number;
   maxOutputTokens?: number;
@@ -24,7 +24,7 @@ export type ModelUsage = {
 
 export type ModelAttempt = {
   attemptIndex: number;
-  requestClass: "planning" | "execution" | "synthesis" | "repair";
+  requestClass: "planning" | "execution" | "synthesis" | "repair" | "review";
   outcome: "succeeded" | "schema_invalid" | "policy" | "provider_error";
   usage: ModelUsage;
 };

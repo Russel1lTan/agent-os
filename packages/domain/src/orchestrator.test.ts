@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  AgentStepResultSchema,
+  CoordinatorReviewSchema,
   createRunSnapshot,
   validateCoordinatorPlan,
   type Agent,
@@ -114,5 +116,27 @@ describe("validateCoordinatorPlan", () => {
         snapshot,
       ),
     ).toThrow();
+  });
+});
+
+describe("collaboration result contracts", () => {
+  it("requires a non-empty summary for agent step results", () => {
+    expect(
+      AgentStepResultSchema.parse({
+        output: "Evidence",
+        summary: "Evidence found",
+      }),
+    ).toEqual({ output: "Evidence", summary: "Evidence found" });
+    expect(() => AgentStepResultSchema.parse({ output: "Evidence" })).toThrow();
+  });
+
+  it("accepts coordinator review decisions with feedback and summary", () => {
+    expect(
+      CoordinatorReviewSchema.parse({
+        decision: "revise",
+        feedback: "Add a primary source",
+        summary: "Primary source missing",
+      }),
+    ).toMatchObject({ decision: "revise" });
   });
 });

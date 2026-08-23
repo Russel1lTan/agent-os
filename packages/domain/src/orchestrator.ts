@@ -16,15 +16,23 @@ export const CoordinatorPlanSchema = z.object({
 
 export const AgentStepResultSchema = z.object({
   output: z.string().trim().min(1),
+  summary: z.string().trim().min(1).max(2_000),
 });
 
 export const SynthesisResultSchema = z.object({
   output: z.string().trim().min(1),
 });
 
+export const CoordinatorReviewSchema = z.object({
+  decision: z.enum(["accept", "revise"]),
+  feedback: z.string().trim().min(1).max(4_000),
+  summary: z.string().trim().min(1).max(2_000),
+});
+
 export type CoordinatorStep = z.infer<typeof CoordinatorStepSchema>;
 export type CoordinatorPlan = z.infer<typeof CoordinatorPlanSchema>;
 export type AgentStepResult = z.infer<typeof AgentStepResultSchema>;
+export type CoordinatorReview = z.infer<typeof CoordinatorReviewSchema>;
 export type SynthesisResult = z.infer<typeof SynthesisResultSchema>;
 
 export function validateCoordinatorPlan(

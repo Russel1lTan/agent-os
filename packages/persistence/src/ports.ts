@@ -108,7 +108,7 @@ export type UsageRecord = {
   attemptIndex: number;
   outcome: "succeeded" | "schema_invalid" | "policy" | "provider_error";
   model: string;
-  requestClass: "planning" | "execution" | "synthesis" | "repair";
+  requestClass: "planning" | "execution" | "synthesis" | "repair" | "review";
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
