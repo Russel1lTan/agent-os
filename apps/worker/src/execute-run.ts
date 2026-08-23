@@ -1,6 +1,7 @@
 import {
   AgentStepResultSchema,
   CoordinatorPlanSchema,
+  CoordinatorReviewSchema,
   SynthesisResultSchema,
   estimateMemoryTokens,
   selectMemories,
@@ -376,6 +377,36 @@ async function transitionAtSafeBoundary(
   }
 }
 
+function directContext(content: string): MemoryContext {
+  return {
+    content,
+    queryTerms: queryTerms(content),
+    candidateCount: 0,
+    selectedMemoryIds: [],
+    rejectionReasons: [],
+    memoryTokens: 0,
+    taskTokens: estimateMemoryTokens(content),
+    durationMs: 0,
+  };
+}
+
+function messageSummary(content: string): string {
+  const normalized = content.trim();
+  return normalized.length <= 2_000
+    ? normalized
+    : `${normalized.slice(0, 1_999)}…`;
+}
+
+function collaborationRecipients(
+  snapshot: Readonly<RunSnapshot>,
+  coordinatorId: string,
+): string[] {
+  return snapshot.team.members
+    .filter((member) => member.agentId !== coordinatorId)
+    .toSorted((left, right) => left.position - right.position)
+    .map((member) => member.agentId);
+}
+
 export async function executeClaimedRun(
   dependencies: ExecuteRunDependencies,
   queueItem: QueueItem,
@@ -499,6 +530,23 @@ export async function executeClaimedRun(
     if (await stopIfRequested(store, run, fence)) return;
     plan = validateCoordinatorPlan(planResult.value, run.snapshot);
     await store.savePlan(fence, run.id, plan);
+    await store.appendMessage(fence, run.id, {
+      messageKey: "planning",
+      stepId: null,
+      senderKind: "coordinator",
+      senderAgentId: coordinator.id,
+      recipientAgentIds: collaborationRecipients(run.snapshot, coordinator.id),
+      messageType: "planning",
+      content: [
+        `Plan ready with ${plan.steps.length} steps.`,
+        ...plan.steps.map(
+          (step) =>
+            `- ${step.id}: ${step.objective} (criteria: ${step.completionCriteria})`,
+        ),
+      ].join("\n"),
+      summary: `${plan.steps.length}-step plan ready`,
+      metadata: { stepCount: plan.steps.length },
+    });
     assertExecutionActive(signal);
     if (
       await transitionAtSafeBoundary(
@@ -528,6 +576,12 @@ export async function executeClaimedRun(
 
   const completedOutputs =
     recovered?.completedOutputs ?? new Map<string, string>();
+  const acceptedSummaries = new Map<string, string>(
+    [...completedOutputs].map(([stepId, output]) => [
+      stepId,
+      messageSummary(output),
+    ]),
+  );
   if (run.state.status === "running") {
     for (const step of plan.steps) {
       if (completedOutputs.has(step.id)) continue;
@@ -539,25 +593,46 @@ export async function executeClaimedRun(
       const agent = agentFor(run.snapshot, step.agentId);
       const dependenciesText = step.dependsOn
         .map(
-          (dependency) => `${dependency}: ${completedOutputs.get(dependency)}`,
+          (dependency) => `${dependency}: ${acceptedSummaries.get(dependency)}`,
         )
         .join("\n");
 
       assertExecutionActive(signal);
       if (await stopIfRequested(store, run, fence)) return;
       await store.startStep(fence, run.id, step.id, step.agentId);
+      await store.appendMessage(fence, run.id, {
+        messageKey: `step:${step.id}:delegation`,
+        stepId: step.id,
+        senderKind: "coordinator",
+        senderAgentId: coordinator.id,
+        recipientAgentIds: [agent.id],
+        messageType: "delegation",
+        content: [
+          `Objective: ${step.objective}`,
+          `Completion criteria: ${step.completionCriteria}`,
+          dependenciesText
+            ? `Accepted dependency summaries:\n${dependenciesText}`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        summary: messageSummary(step.objective),
+        metadata: { dependsOn: step.dependsOn },
+      });
       const executionContext = await buildContext(run, memory, {
         agentId: agent.id,
         stepId: step.id,
         beforeGoal: [
           `Objective: ${step.objective}`,
           `Completion criteria: ${step.completionCriteria}`,
-          dependenciesText ? `Prior outputs:\n${dependenciesText}` : "",
+          dependenciesText
+            ? `Accepted dependency summaries:\n${dependenciesText}`
+            : "",
         ],
       });
       assertExecutionActive(signal);
       if (await stopIfRequested(store, run, fence)) return;
-      const result = await runtime.generate({
+      const initialResult = await runtime.generate({
         purpose: "execution",
         ...runtimeParameters(run.snapshot, agent.id),
         schema: AgentStepResultSchema,
@@ -572,16 +647,127 @@ export async function executeClaimedRun(
             fence,
             run,
             step.id,
-            `step:${step.id}:execution`,
+            `step:${step.id}:execution:0`,
             agent.model.model,
             executionContext,
             attempt,
           ),
       });
       assertExecutionActive(signal);
+      const initialMessage: ExecutionMessage = {
+        messageKey: `step:${step.id}:result:0`,
+        stepId: step.id,
+        senderKind: "agent",
+        senderAgentId: agent.id,
+        recipientAgentIds: [coordinator.id],
+        messageType: "result",
+        content: initialResult.value.output,
+        summary: initialResult.value.summary,
+        metadata: { attempt: 0 },
+      };
+      await store.appendMessage(fence, run.id, initialMessage);
       if (await stopIfRequested(store, run, fence)) return;
-      completedOutputs.set(step.id, result.value.output);
-      await store.completeStep(fence, run.id, step.id, result.value.output);
+
+      const reviewContent = [
+        `Objective: ${step.objective}`,
+        `Completion criteria: ${step.completionCriteria}`,
+        `Candidate output: ${initialResult.value.output}`,
+      ].join("\n");
+      const reviewContext = directContext(reviewContent);
+      const review = await runtime.generate({
+        purpose: "review",
+        ...runtimeParameters(run.snapshot, coordinator.id),
+        schema: CoordinatorReviewSchema,
+        ...(signal === undefined ? {} : { signal }),
+        messages: [
+          ...instructionStack(run.snapshot, coordinator.id),
+          { role: "user", content: reviewContext.content },
+        ],
+        onAttempt: (attempt) =>
+          persistAttempt(
+            audits,
+            fence,
+            run,
+            step.id,
+            `step:${step.id}:review`,
+            coordinator.model.model,
+            reviewContext,
+            attempt,
+          ),
+      });
+      assertExecutionActive(signal);
+      await store.appendMessage(fence, run.id, {
+        messageKey: `step:${step.id}:review`,
+        stepId: step.id,
+        senderKind: "coordinator",
+        senderAgentId: coordinator.id,
+        recipientAgentIds: [agent.id],
+        messageType: "review",
+        content: [
+          `Decision: ${review.value.decision}`,
+          `Feedback: ${review.value.feedback}`,
+        ].join("\n"),
+        summary: review.value.summary,
+        metadata: { decision: review.value.decision },
+      });
+      if (await stopIfRequested(store, run, fence)) return;
+
+      let acceptedResult = initialResult.value;
+      let acceptedMessage = initialMessage;
+      if (review.value.decision === "revise") {
+        const revisionContent = [
+          `Objective: ${step.objective}`,
+          `Completion criteria: ${step.completionCriteria}`,
+          `Previous output: ${initialResult.value.output}`,
+          `Review feedback: ${review.value.feedback}`,
+        ].join("\n");
+        const revisionContext = directContext(revisionContent);
+        const revision = await runtime.generate({
+          purpose: "execution",
+          ...runtimeParameters(run.snapshot, agent.id),
+          schema: AgentStepResultSchema,
+          ...(signal === undefined ? {} : { signal }),
+          messages: [
+            ...instructionStack(run.snapshot, agent.id),
+            { role: "user", content: revisionContext.content },
+          ],
+          onAttempt: (attempt) =>
+            persistAttempt(
+              audits,
+              fence,
+              run,
+              step.id,
+              `step:${step.id}:execution:1`,
+              agent.model.model,
+              revisionContext,
+              attempt,
+            ),
+        });
+        assertExecutionActive(signal);
+        acceptedResult = revision.value;
+        acceptedMessage = {
+          messageKey: `step:${step.id}:result:1`,
+          stepId: step.id,
+          senderKind: "agent",
+          senderAgentId: agent.id,
+          recipientAgentIds: [coordinator.id],
+          messageType: "revision",
+          content: revision.value.output,
+          summary: revision.value.summary,
+          metadata: { attempt: 1 },
+        };
+        if (await stopIfRequested(store, run, fence)) return;
+      }
+
+      await store.completeStepWithMessage(
+        fence,
+        run.id,
+        step.id,
+        acceptedResult.output,
+        acceptedMessage,
+      );
+      completedOutputs.set(step.id, acceptedResult.output);
+      acceptedSummaries.set(step.id, acceptedResult.summary);
       if (await stopIfRequested(store, run, fence)) {
         return;
       }
@@ -599,15 +785,30 @@ export async function executeClaimedRun(
       return;
   }
 
+  assertExecutionActive(signal);
+  if (await stopIfRequested(store, run, fence)) return;
+  await store.appendMessage(fence, run.id, {
+    messageKey: "synthesis",
+    stepId: null,
+    senderKind: "coordinator",
+    senderAgentId: coordinator.id,
+    recipientAgentIds: collaborationRecipients(run.snapshot, coordinator.id),
+    messageType: "synthesis",
+    content: "Synthesizing the accepted Agent work.",
+    summary: "Synthesis started",
+    metadata: { stepCount: plan.steps.length },
+  });
   const synthesisContext = await buildContext(run, memory, {
     agentId: coordinator.id,
     stepId: null,
     beforeGoal: [
       `Team instructions: ${run.snapshot.team.instructions}`,
-      `Prior outputs:\n${JSON.stringify(Object.fromEntries(completedOutputs))}`,
+      `Accepted summaries:\n${JSON.stringify(Object.fromEntries(acceptedSummaries))}`,
+      `Accepted outputs:\n${JSON.stringify(Object.fromEntries(completedOutputs))}`,
     ],
   });
   assertExecutionActive(signal);
+  if (await stopIfRequested(store, run, fence)) return;
   const synthesis = await runtime.generate({
     purpose: "synthesis",
     ...runtimeParameters(run.snapshot, coordinator.id),
@@ -630,7 +831,23 @@ export async function executeClaimedRun(
       ),
   });
   assertExecutionActive(signal);
-  await store.saveFinalOutput(fence, run.id, synthesis.value.output);
+  const finalMessage: ExecutionMessage = {
+    messageKey: "final",
+    stepId: null,
+    senderKind: "coordinator",
+    senderAgentId: coordinator.id,
+    recipientAgentIds: collaborationRecipients(run.snapshot, coordinator.id),
+    messageType: "final",
+    content: synthesis.value.output,
+    summary: messageSummary(synthesis.value.output),
+    metadata: {},
+  };
+  await store.completeRunWithMessage(
+    fence,
+    run.id,
+    synthesis.value.output,
+    finalMessage,
+  );
   if (
     await transitionAtSafeBoundary(
       store,

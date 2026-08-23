@@ -8,7 +8,12 @@ import {
   type RunState,
   type Team,
 } from "@agent-os/domain";
-import { FakeRuntime } from "@agent-os/model-runtime";
+import {
+  FakeRuntime,
+  type GenerateRequest,
+  type GenerateResult,
+  type ModelRuntime,
+} from "@agent-os/model-runtime";
 import { RunVersionConflictError, type QueueItem } from "@agent-os/persistence";
 
 import {
@@ -21,6 +26,7 @@ import {
 const OWNER_ID = "10000000-0000-4000-8000-000000000001";
 const COORDINATOR_ID = "20000000-0000-4000-8000-000000000001";
 const RESEARCHER_ID = "20000000-0000-4000-8000-000000000002";
+const EDITOR_ID = "20000000-0000-4000-8000-000000000003";
 const TEAM_ID = "30000000-0000-4000-8000-000000000001";
 const RUN_ID = "60000000-0000-4000-8000-000000000001";
 
@@ -52,6 +58,7 @@ function executionRecord(): RunExecutionRecord {
   const agents = [
     agent(COORDINATOR_ID, "Coordinator"),
     agent(RESEARCHER_ID, "Researcher"),
+    agent(EDITOR_ID, "Editor"),
   ];
   const team: Team = {
     id: TEAM_ID,
@@ -74,6 +81,12 @@ function executionRecord(): RunExecutionRecord {
         position: 1,
         canReceiveDelegation: true,
       },
+      {
+        agentId: EDITOR_ID,
+        responsibility: "Edit the answer",
+        position: 2,
+        canReceiveDelegation: true,
+      },
     ],
     version: 1,
     archivedAt: null,
@@ -94,6 +107,8 @@ class InMemoryRunStore implements ExecuteRunStore {
   readonly events: string[] = [];
   readonly outputs = new Map<string, string>();
   readonly messages: ExecutionMessage[] = [];
+  readonly atomicStepMessageKeys: string[] = [];
+  readonly atomicRunMessageKeys: string[] = [];
   readonly completedKeys = new Set<string>();
   readonly settledQueueItems = new Set<string>();
   readonly controlRequests: Array<"pause" | "cancel"> = [];
@@ -167,6 +182,7 @@ class InMemoryRunStore implements ExecuteRunStore {
   ): Promise<void> {
     await this.completeStep(fence, runId, stepId, output);
     this.recordMessage(message);
+    this.atomicStepMessageKeys.push(message.messageKey);
   }
 
   async completeRunWithMessage(
@@ -177,6 +193,7 @@ class InMemoryRunStore implements ExecuteRunStore {
   ): Promise<void> {
     await this.saveFinalOutput(fence, runId, output);
     this.recordMessage(message);
+    this.atomicRunMessageKeys.push(message.messageKey);
   }
 
   async startStep(): Promise<void> {
@@ -275,7 +292,172 @@ const emptyAudits = {
   async saveAttemptAudit() {},
 };
 
+class RecordingFakeRuntime implements ModelRuntime {
+  readonly requests: GenerateRequest<unknown>[] = [];
+  readonly fake: FakeRuntime;
+
+  constructor(responses: unknown[]) {
+    this.fake = new FakeRuntime(responses);
+  }
+
+  async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
+    this.requests.push(request as GenerateRequest<unknown>);
+    return await this.fake.generate(request);
+  }
+}
+
+class RecordingAudits {
+  readonly usageRecords: Array<Record<string, unknown>> = [];
+
+  async saveAttemptAudit(
+    _fence: unknown,
+    audit: { usage: Record<string, unknown> },
+  ): Promise<void> {
+    this.usageRecords.push(audit.usage);
+  }
+}
+
 describe("executeClaimedRun", () => {
+  it("persists collaboration review and one revision with stable summary-only handoffs", async () => {
+    const runtime = new RecordingFakeRuntime([
+      {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research the evidence",
+            completionCriteria: "Return dated evidence",
+            dependsOn: [],
+          },
+          {
+            id: "editorial",
+            agentId: EDITOR_ID,
+            objective: "Edit the answer",
+            completionCriteria: "Use the accepted evidence",
+            dependsOn: ["research"],
+          },
+        ],
+      },
+      { output: "Draft evidence", summary: "Evidence summary" },
+      {
+        decision: "revise",
+        feedback: "Cite the date",
+        summary: "Date missing",
+      },
+      { output: "Dated evidence", summary: "Dated evidence summary" },
+      { output: "Edited answer", summary: "Edited answer summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
+      { output: "Final answer" },
+    ]);
+    const store = new InMemoryRunStore(executionRecord());
+    const audits = new RecordingAudits();
+    const queueItem: QueueItem = {
+      id: "70000000-0000-4000-8000-000000000090",
+      ownerId: OWNER_ID,
+      runId: RUN_ID,
+      stepId: null,
+      idempotencyKey: `run:${RUN_ID}:collaboration`,
+      attemptCount: 1,
+      leaseOwner: "worker-a",
+      leaseToken: "90000000-0000-4000-8000-000000000090",
+      executionId: "a0000000-0000-4000-8000-000000000090",
+      leaseExpiresAt: "2026-08-17T01:00:00.000Z",
+      leaseRemainingMs: 60_000,
+      payload: {},
+    };
+
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits },
+      queueItem,
+    );
+
+    expect(store.messages.map((message) => message.messageKey)).toEqual([
+      "planning",
+      "step:research:delegation",
+      "step:research:result:0",
+      "step:research:review",
+      "step:research:result:1",
+      "step:editorial:delegation",
+      "step:editorial:result:0",
+      "step:editorial:review",
+      "synthesis",
+      "final",
+    ]);
+    expect(
+      store.messages.map((message) => [
+        message.messageType,
+        message.senderAgentId,
+        message.recipientAgentIds,
+      ]),
+    ).toEqual([
+      ["planning", COORDINATOR_ID, [RESEARCHER_ID, EDITOR_ID]],
+      ["delegation", COORDINATOR_ID, [RESEARCHER_ID]],
+      ["result", RESEARCHER_ID, [COORDINATOR_ID]],
+      ["review", COORDINATOR_ID, [RESEARCHER_ID]],
+      ["revision", RESEARCHER_ID, [COORDINATOR_ID]],
+      ["delegation", COORDINATOR_ID, [EDITOR_ID]],
+      ["result", EDITOR_ID, [COORDINATOR_ID]],
+      ["review", COORDINATOR_ID, [EDITOR_ID]],
+      ["synthesis", COORDINATOR_ID, [RESEARCHER_ID, EDITOR_ID]],
+      ["final", COORDINATOR_ID, [RESEARCHER_ID, EDITOR_ID]],
+    ]);
+    expect(store.outputs).toEqual(
+      new Map([
+        ["research", "Dated evidence"],
+        ["editorial", "Edited answer"],
+      ]),
+    );
+    expect(runtime.requests.map((request) => request.purpose)).toEqual([
+      "planning",
+      "execution",
+      "review",
+      "execution",
+      "execution",
+      "review",
+      "synthesis",
+    ]);
+    expect(
+      audits.usageRecords.map((record) => [
+        record.requestKey,
+        record.requestClass,
+      ]),
+    ).toEqual([
+      ["planning", "planning"],
+      ["step:research:execution:0", "execution"],
+      ["step:research:review", "review"],
+      ["step:research:execution:1", "execution"],
+      ["step:editorial:execution:0", "execution"],
+      ["step:editorial:review", "review"],
+      ["synthesis", "synthesis"],
+    ]);
+    const revisionPrompt = runtime.requests[3]!.messages.at(-1)!.content;
+    expect(revisionPrompt).toBe(
+      [
+        "Objective: Research the evidence",
+        "Completion criteria: Return dated evidence",
+        "Previous output: Draft evidence",
+        "Review feedback: Cite the date",
+      ].join("\n"),
+    );
+    expect(revisionPrompt).not.toContain("Act as Editor.");
+    const editorPrompt = runtime.requests[4]!.messages.at(-1)!.content;
+    expect(editorPrompt).toContain(
+      "Accepted dependency summaries:\nresearch: Dated evidence summary",
+    );
+    expect(editorPrompt).not.toContain("Dated evidence\n");
+    expect(editorPrompt).not.toContain("Draft evidence");
+    expect(editorPrompt).not.toContain("Act as Researcher.");
+    expect(
+      runtime.requests.filter((request) => request.purpose === "review"),
+    ).toHaveLength(2);
+    expect(store.atomicStepMessageKeys).toEqual([
+      "step:research:result:1",
+      "step:editorial:result:0",
+    ]);
+    expect(store.atomicRunMessageKeys).toEqual(["final"]);
+    expect(store.finalOutput).toBe("Final answer");
+  });
+
   it.each(["completed", "cancelled", "failed"] as const)(
     "idempotently acknowledges a reclaimed %s run without model work",
     async (status) => {
@@ -401,7 +583,9 @@ describe("executeClaimedRun", () => {
   it("updates the durable completed-output map when a partial dependency is rerun", async () => {
     const runtime = new FakeRuntime([
       { output: "Fresh research", summary: "Fresh research summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
       { output: "Reviewed research", summary: "Reviewed research summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
       { output: "Final answer", summary: "Final answer summary" },
     ]);
     const record = executionRecord();
@@ -484,18 +668,20 @@ describe("executeClaimedRun", () => {
           ],
         },
         { output: "Evidence", summary: "Evidence summary" },
+        { decision: "accept", feedback: "Ready", summary: "Accepted" },
         { output: "Final", summary: "Final summary" },
       ],
-      expectedRequests: 3,
+      expectedRequests: 4,
     },
     {
       phase: "ready" as const,
       version: 2,
       responses: [
         { output: "Evidence", summary: "Evidence summary" },
+        { decision: "accept", feedback: "Ready", summary: "Accepted" },
         { output: "Final", summary: "Final summary" },
       ],
-      expectedRequests: 2,
+      expectedRequests: 3,
     },
     {
       phase: "synthesizing" as const,
@@ -561,6 +747,7 @@ describe("executeClaimedRun", () => {
   it("reuses durable completed steps after an expired lease restarts a running run", async () => {
     const runtime = new FakeRuntime([
       { output: "Review result", summary: "Review result summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
       { output: "Final answer", summary: "Final answer summary" },
     ]);
     const record = executionRecord();
@@ -611,7 +798,7 @@ describe("executeClaimedRun", () => {
       queueItem,
     );
 
-    expect(runtime.requestCount).toBe(2);
+    expect(runtime.requestCount).toBe(3);
     expect(store.outputs).toEqual(
       new Map([
         ["research", "Research result"],
@@ -648,7 +835,9 @@ describe("executeClaimedRun", () => {
         ],
       },
       { output: "Research result", summary: "Research result summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
       { output: "Review result", summary: "Review result summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
       { output: "Final answer", summary: "Final answer summary" },
     ]);
     const store = new InMemoryRunStore(executionRecord());
@@ -695,7 +884,7 @@ describe("executeClaimedRun", () => {
         ["review", "Review result"],
       ]),
     );
-    expect(runtime.requestCount).toBe(4);
+    expect(runtime.requestCount).toBe(6);
     expect(store.finalOutput).toBe("Final answer");
   });
 

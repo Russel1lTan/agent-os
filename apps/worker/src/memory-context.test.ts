@@ -26,6 +26,7 @@ import {
 const OWNER_ID = "10000000-0000-4000-8000-000000000001";
 const COORDINATOR_ID = "20000000-0000-4000-8000-000000000001";
 const RESEARCHER_ID = "20000000-0000-4000-8000-000000000002";
+const EDITOR_ID = "20000000-0000-4000-8000-000000000003";
 const TEAM_ID = "30000000-0000-4000-8000-000000000001";
 const RUN_ID = "60000000-0000-4000-8000-000000000001";
 const FIRST_SKILL_ID = "40000000-0000-4000-8000-000000000001";
@@ -65,6 +66,7 @@ function executionRecord(): RunExecutionRecord {
   const agents = [
     agent(COORDINATOR_ID, "Coordinator"),
     agent(RESEARCHER_ID, "Researcher"),
+    agent(EDITOR_ID, "Editor"),
   ];
   const skills: Skill[] = [
     {
@@ -109,6 +111,12 @@ function executionRecord(): RunExecutionRecord {
         position: 1,
         canReceiveDelegation: true,
       },
+      {
+        agentId: EDITOR_ID,
+        responsibility: "Edit the answer",
+        position: 2,
+        canReceiveDelegation: true,
+      },
     ],
     version: 1,
     archivedAt: null,
@@ -150,7 +158,7 @@ function memory(
 
 class RecordingRuntime implements ModelRuntime {
   readonly requests: GenerateRequest<unknown>[] = [];
-  readonly responses = [
+  readonly responses: unknown[] = [
     {
       steps: [
         {
@@ -163,6 +171,7 @@ class RecordingRuntime implements ModelRuntime {
       ],
     },
     { output: "Evidence result", summary: "Evidence result summary" },
+    { decision: "accept", feedback: "Ready", summary: "Accepted" },
     { output: "Final answer", summary: "Final answer summary" },
   ];
 
@@ -388,6 +397,66 @@ describe("memory execution context", () => {
     ]);
   });
 
+  it("uses accepted dependency summaries only for downstream collaboration", async () => {
+    const runtime = new RecordingRuntime();
+    runtime.responses.splice(
+      0,
+      runtime.responses.length,
+      {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research the evidence",
+            completionCriteria: "Return evidence",
+            dependsOn: [],
+          },
+          {
+            id: "editorial",
+            agentId: EDITOR_ID,
+            objective: "Edit the answer",
+            completionCriteria: "Use accepted evidence",
+            dependsOn: ["research"],
+          },
+        ],
+      },
+      { output: "Private full evidence", summary: "Safe evidence summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
+      { output: "Edited answer", summary: "Edited answer summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
+      { output: "Final answer" },
+    );
+
+    await executeClaimedRun(
+      {
+        runtime,
+        store: new InMemoryStore(executionRecord()),
+        memory: { listCandidates: async () => [], save: async (item) => item },
+        audits: new InMemoryAudits(),
+      },
+      queueItem,
+    );
+
+    const editorRequest = runtime.requests.find(
+      (request) =>
+        request.purpose === "execution" &&
+        request.messages.some(
+          (message) =>
+            message.role === "system" && message.content === "Act as Editor.",
+        ),
+    );
+    expect(editorRequest?.messages.at(-1)?.content).toContain(
+      "Accepted dependency summaries:\nresearch: Safe evidence summary",
+    );
+    expect(editorRequest?.messages.at(-1)?.content).not.toContain(
+      "Private full evidence",
+    );
+    expect(editorRequest?.messages).not.toContainEqual({
+      role: "system",
+      content: "Act as Researcher.",
+    });
+  });
+
   it("retrieves only allowed memory within the strict 15 percent budget and audits every model request", async () => {
     const runtime = new RecordingRuntime();
     const store = new InMemoryStore(executionRecord());
@@ -438,8 +507,8 @@ describe("memory execution context", () => {
       queueItem,
     );
 
-    expect(audits.retrievalLogs).toHaveLength(3);
-    expect(audits.usageRecords).toHaveLength(3);
+    expect(audits.retrievalLogs).toHaveLength(4);
+    expect(audits.usageRecords).toHaveLength(4);
     expect(
       audits.retrievalLogs.every((log) => Number(log.memoryTokens) <= 150),
     ).toBe(true);
@@ -465,8 +534,8 @@ describe("memory execution context", () => {
         { id: "80000000-0000-4000-8000-000000000005", reason: "irrelevant" },
       ]),
     });
-    expect(runtime.requests[2]!.messages.at(-1)!.content).toMatch(
-      /Team instructions:[\s\S]*Prior outputs:[\s\S]*Selected memory:[\s\S]*Goal:/,
+    expect(runtime.requests[3]!.messages.at(-1)!.content).toMatch(
+      /Team instructions:[\s\S]*Accepted summaries:[\s\S]*Accepted outputs:[\s\S]*Selected memory:[\s\S]*Goal:/,
     );
   });
 
@@ -533,12 +602,13 @@ describe("memory execution context", () => {
       queueItem,
     );
 
-    expect(audits.retrievalLogs).toHaveLength(4);
-    expect(audits.usageRecords).toHaveLength(4);
+    expect(audits.retrievalLogs).toHaveLength(5);
+    expect(audits.usageRecords).toHaveLength(5);
     expect(audits.usageRecords.map((record) => record.requestClass)).toEqual([
       "planning",
       "repair",
       "execution",
+      "review",
       "synthesis",
     ]);
     expect(
@@ -550,7 +620,8 @@ describe("memory execution context", () => {
     ).toEqual([
       ["planning", 0, "schema_invalid"],
       ["planning", 1, "succeeded"],
-      ["step:research:execution", 0, "succeeded"],
+      ["step:research:execution:0", 0, "succeeded"],
+      ["step:research:review", 0, "succeeded"],
       ["synthesis", 0, "succeeded"],
     ]);
     expect(candidateLoads).toBe(3);
