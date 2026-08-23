@@ -7,6 +7,8 @@ vi.mock("../../lib/supabase/server", () => ({ createClient }));
 
 import {
   loadRunHistory,
+  loadRunHistoryFacets,
+  mapRunHistoryFacets,
   mapRunHistory,
   parseRunHistoryFilters,
 } from "../../lib/run-data";
@@ -91,6 +93,38 @@ describe("run history", () => {
     expect(limit).toHaveBeenCalledWith(50);
   });
 
+  it("loads facets from owner-scoped data without applying active result filters", async () => {
+    const order = vi.fn().mockResolvedValue({
+      data: [
+        historyRow(),
+        historyRow({
+          status: "queued",
+          config_snapshot: {
+            team: {
+              id: "55555555-5555-4555-8555-555555555555",
+              name: "Editorial team",
+            },
+          },
+        }),
+      ],
+      error: null,
+    });
+    const query = { order, eq: vi.fn() };
+    query.eq.mockReturnValue(query);
+    const select = vi.fn(() => query);
+    createClient.mockResolvedValue({ from: vi.fn(() => ({ select })) });
+
+    await expect(loadRunHistoryFacets(OWNER_ID)).resolves.toMatchObject({
+      statuses: ["completed", "queued"],
+      teams: [
+        { id: "55555555-5555-4555-8555-555555555555", name: "Editorial team" },
+        { id: TEAM_ID, name: "Frozen research team" },
+      ],
+    });
+    expect(select).toHaveBeenCalledWith("status, config_snapshot");
+    expect(query.eq).toHaveBeenCalledTimes(1);
+    expect(query.eq).toHaveBeenCalledWith("owner_id", OWNER_ID);
+  });
   it("ignores malformed history filters before they can affect a query", () => {
     expect(
       parseRunHistoryFilters({
@@ -104,6 +138,7 @@ describe("run history", () => {
 
     render(
       <RunHistory
+        facets={mapRunHistoryFacets([historyRow()])}
         filters={{ status: "completed", teamId: TEAM_ID }}
         items={items}
       />,
@@ -119,18 +154,69 @@ describe("run history", () => {
     );
     expect(screen.getByRole("link", { name: "Completed" })).toHaveAttribute(
       "href",
-      "/tasks?status=completed",
+      `/tasks?team=${TEAM_ID}`,
     );
     expect(
       screen.getByRole("link", { name: "Frozen research team" }),
-    ).toHaveAttribute("href", `/tasks?team=${TEAM_ID}`);
+    ).toHaveAttribute("href", "/tasks?status=completed");
     expect(
       screen.getByText("200 input · 40 cached · 100 output"),
     ).toBeInTheDocument();
   });
 
+  it("keeps owner-scoped facets when filters return no rows and preserves the other active facet", () => {
+    const facets = mapRunHistoryFacets([
+      historyRow(),
+      historyRow({
+        id: "22222222-2222-4222-8222-222222222222",
+        status: "queued",
+        config_snapshot: {
+          team: {
+            id: "55555555-5555-4555-8555-555555555555",
+            name: "Editorial team",
+          },
+        },
+      }),
+    ]);
+
+    render(
+      <RunHistory
+        facets={facets}
+        filters={{ status: "completed", teamId: TEAM_ID }}
+        items={[]}
+      />,
+    );
+
+    expect(screen.getByRole("link", { name: "All" })).toHaveAttribute(
+      "href",
+      "/tasks",
+    );
+    expect(screen.getByRole("link", { name: "Completed" })).toHaveAttribute(
+      "href",
+      `/tasks?team=${TEAM_ID}`,
+    );
+    expect(screen.getByRole("link", { name: "Queued" })).toHaveAttribute(
+      "href",
+      `/tasks?status=queued&team=${TEAM_ID}`,
+    );
+    expect(
+      screen.getByRole("link", { name: "Frozen research team" }),
+    ).toHaveAttribute("href", "/tasks?status=completed");
+    expect(
+      screen.getByRole("link", { name: "Editorial team" }),
+    ).toHaveAttribute(
+      "href",
+      "/tasks?status=completed&team=55555555-5555-4555-8555-555555555555",
+    );
+  });
   it("explains how to create the first task when no history exists", () => {
-    render(<RunHistory filters={{}} items={[]} />);
+    render(
+      <RunHistory
+        facets={{ statuses: [], teams: [] }}
+        filters={{}}
+        items={[]}
+      />,
+    );
 
     expect(
       screen.getByText("No tasks yet. Create a task to start a durable run."),

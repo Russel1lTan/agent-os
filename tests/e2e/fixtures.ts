@@ -6,7 +6,7 @@ export const test = base.extend<{ demoOwnerId: string }>({
   demoOwnerId: [
     async ({ page }, use) => {
       const demoOwnerId = randomUUID();
-      await page.setExtraHTTPHeaders({
+      await page.context().setExtraHTTPHeaders({
         "x-agent-os-demo-owner": demoOwnerId,
       });
       await use(demoOwnerId);

@@ -72,6 +72,11 @@ export type RunHistoryItem = Readonly<{
   totalTokens: number;
 }>;
 
+export type RunHistoryFacets = Readonly<{
+  statuses: readonly RunStatus[];
+  teams: readonly Readonly<{ id: string; name: string }>[];
+}>;
+
 const RUN_STATUSES = new Set<RunStatus>([
   "queued",
   "planning",
@@ -166,6 +171,45 @@ export function mapRunHistory(
       )
       .slice(0, 50),
   );
+}
+export function mapRunHistoryFacets(
+  rows: readonly Record<string, unknown>[],
+): RunHistoryFacets {
+  const statuses = [
+    ...new Set(
+      rows
+        .map((row) => row.status)
+        .filter(
+          (status): status is RunStatus =>
+            typeof status === "string" && RUN_STATUSES.has(status as RunStatus),
+        ),
+    ),
+  ].toSorted();
+  const teams = [
+    ...new Map(
+      rows.flatMap((row) => {
+        const snapshot = row.config_snapshot as {
+          team?: { id?: string; name?: string };
+        } | null;
+        const id = snapshot?.team?.id;
+        return typeof id === "string" && id.length > 0
+          ? [
+              [
+                id,
+                Object.freeze({
+                  id,
+                  name: snapshot?.team?.name ?? "Unknown team",
+                }),
+              ] as const,
+            ]
+          : [];
+      }),
+    ).values(),
+  ].toSorted((left, right) => left.name.localeCompare(right.name));
+  return Object.freeze({
+    statuses: Object.freeze(statuses),
+    teams: Object.freeze(teams),
+  });
 }
 export type DashboardHealth = {
   runtime: "Fake runtime" | "Server runtime";
@@ -280,6 +324,31 @@ export async function loadRunHistory(
     .limit(50);
   if (error) throw new Error(error.message);
   return mapRunHistory((data ?? []) as Record<string, unknown>[]);
+}
+export async function loadRunHistoryFacets(
+  ownerId: string,
+): Promise<RunHistoryFacets> {
+  if (isDemoMode()) {
+    return mapRunHistoryFacets(
+      [...demoRuns.values()]
+        .filter((run) => run.ownerId === ownerId)
+        .map((run) => ({
+          status: run.status,
+          config_snapshot: {
+            team: { id: run.teamId, name: run.teamName },
+          },
+        })),
+    );
+  }
+
+  const client = await createClient();
+  const { data, error } = await client
+    .from("runs")
+    .select("status, config_snapshot")
+    .eq("owner_id", ownerId)
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return mapRunHistoryFacets((data ?? []) as Record<string, unknown>[]);
 }
 type FrozenAgentSnapshot = Readonly<{
   id: string;
@@ -790,7 +859,7 @@ export async function controlRun(
 ) {
   if (isDemoMode()) {
     const run = demoRuns.get(runId);
-    if (!run || run.id !== runId) throw new Error("Run not found");
+    if (!run || run.ownerId !== ownerId) throw new Error("Run not found");
     if (run.version !== version) return { ok: false, stale: true };
     run.status =
       action === "pause"
@@ -815,12 +884,13 @@ export async function controlRun(
 }
 
 export async function completeDemoRun(
+  ownerId: string,
   runId: string,
   mode: "normal" | "recovery" = "normal",
 ) {
   if (!isDemoMode()) throw new Error("Not found");
   const run = demoRuns.get(runId);
-  if (!run) throw new Error("Run not found");
+  if (!run || run.ownerId !== ownerId) throw new Error("Run not found");
   const snapshot = run.snapshot;
   const coordinator = snapshot.agents.find(
     (agent) => agent.id === snapshot.team.coordinatorAgentId,

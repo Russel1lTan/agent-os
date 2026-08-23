@@ -15,6 +15,15 @@ test("submits, completes, and reopens a durable multi-agent demo run without Ope
     `/api/demo/runs/${runId}/complete`,
   );
   expect(completion.status()).toBe(204);
+  const deniedCompletion = await page.request.post(
+    `/api/demo/runs/${runId}/complete`,
+    {
+      headers: {
+        "x-agent-os-demo-owner": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      },
+    },
+  );
+  expect(deniedCompletion.status()).toBe(404);
   await page.goto("/tasks");
   await page.getByRole("link", { name: "View run" }).click();
   await expect(page).toHaveURL(new RegExp(`/runs/${runId}$`));

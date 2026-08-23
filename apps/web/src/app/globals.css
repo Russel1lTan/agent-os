@@ -181,6 +181,17 @@ a {
   font-size: 12px;
   font-weight: 620;
 }
+.run-history-filters {
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.run-history-filters a {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .segmented-links a:hover {
   color: var(--ink);
   background: #fff;

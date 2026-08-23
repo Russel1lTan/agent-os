@@ -1,6 +1,10 @@
 import { RunHistory } from "@/features/tasks/run-history";
 import { requireOwnerId } from "@/lib/auth";
-import { loadRunHistory, parseRunHistoryFilters } from "@/lib/run-data";
+import {
+  loadRunHistory,
+  loadRunHistoryFacets,
+  parseRunHistoryFilters,
+} from "@/lib/run-data";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +21,10 @@ export default async function TasksPage({
     searchParams,
   ]);
   const filters = parseRunHistoryFilters(rawFilters);
-  const items = await loadRunHistory(ownerId, filters);
+  const [items, facets] = await Promise.all([
+    loadRunHistory(ownerId, filters),
+    loadRunHistoryFacets(ownerId),
+  ]);
 
   return (
     <div className="page-frame">
@@ -31,7 +38,7 @@ export default async function TasksPage({
         </div>
       </header>
       <div className="workspace-grid">
-        <RunHistory filters={filters} items={items} />
+        <RunHistory facets={facets} filters={filters} items={items} />
       </div>
     </div>
   );

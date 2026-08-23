@@ -57,7 +57,7 @@ describe("dashboard health", () => {
       memoryBudgetPercent: 15,
     });
 
-    await completeDemoRun(runId);
+    await completeDemoRun(OWNER_ID, runId);
 
     await expect(loadRunHistory(OWNER_ID)).resolves.toContainEqual(
       expect.objectContaining({ id: runId, status: "completed" }),

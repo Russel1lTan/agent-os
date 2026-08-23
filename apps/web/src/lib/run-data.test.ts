@@ -6,6 +6,7 @@ import {
 } from "./definition-repositories";
 import {
   completeDemoRun,
+  controlRun,
   loadRunDetail,
   mapCollaborationMessages,
   submitTaskRun,
@@ -92,6 +93,27 @@ describe("mapCollaborationMessages", () => {
 describe("demo collaboration schema compatibility", () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it("requires the authenticated owner for demo completion and controls", async () => {
+    enableDemo();
+    const runId = await submitTaskRun(ownerId, {
+      teamId,
+      goal: "Keep demo mutations owner isolated",
+      inputTokenBudget: 20_000,
+      memoryBudgetPercent: 15,
+    });
+    const otherOwner = "10000000-0000-4000-8000-000000000099";
+
+    await expect(completeDemoRun(otherOwner, runId)).rejects.toThrow(
+      "Run not found",
+    );
+    await expect(controlRun(otherOwner, runId, "cancel", 0)).rejects.toThrow(
+      "Run not found",
+    );
+    await expect(completeDemoRun(ownerId, runId)).resolves.toBeUndefined();
+    await expect(loadRunDetail(ownerId, runId)).resolves.toMatchObject({
+      status: "completed",
+    });
+  });
   it("completes a normal demo with summaries and a coordinator review", async () => {
     enableDemo();
     const runId = await submitTaskRun(ownerId, {
@@ -101,7 +123,7 @@ describe("demo collaboration schema compatibility", () => {
       memoryBudgetPercent: 15,
     });
 
-    await expect(completeDemoRun(runId)).resolves.toBeUndefined();
+    await expect(completeDemoRun(ownerId, runId)).resolves.toBeUndefined();
     const detail = await loadRunDetail(ownerId, runId);
     expect(detail?.status).toBe("completed");
     expect(
@@ -144,7 +166,7 @@ describe("demo collaboration schema compatibility", () => {
         memoryBudgetPercent: 15,
       });
 
-      await expect(completeDemoRun(runId)).resolves.toBeUndefined();
+      await expect(completeDemoRun(ownerId, runId)).resolves.toBeUndefined();
     } finally {
       await agents.save(researchLead, linkedResearchLead.version);
     }
@@ -158,8 +180,8 @@ describe("demo collaboration schema compatibility", () => {
       memoryBudgetPercent: 15,
     });
 
-    await completeDemoRun(runId);
-    await completeDemoRun(runId);
+    await completeDemoRun(ownerId, runId);
+    await completeDemoRun(ownerId, runId);
     const detail = await loadRunDetail(ownerId, runId);
 
     expect(detail?.events.map(({ sequence }) => sequence)).toEqual([
@@ -193,7 +215,9 @@ describe("demo collaboration schema compatibility", () => {
       memoryBudgetPercent: 15,
     });
 
-    await expect(completeDemoRun(runId, "recovery")).resolves.toBeUndefined();
+    await expect(
+      completeDemoRun(ownerId, runId, "recovery"),
+    ).resolves.toBeUndefined();
     const detail = await loadRunDetail(ownerId, runId);
     expect(detail?.status).toBe("completed");
     expect(

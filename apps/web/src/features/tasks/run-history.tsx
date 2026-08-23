@@ -1,6 +1,10 @@
 import Link from "next/link";
 
-import type { RunHistoryFilters, RunHistoryItem } from "../../lib/run-data";
+import type {
+  RunHistoryFacets,
+  RunHistoryFilters,
+  RunHistoryItem,
+} from "../../lib/run-data";
 
 function historyHref(filters: RunHistoryFilters) {
   const params = new URLSearchParams();
@@ -10,20 +14,39 @@ function historyHref(filters: RunHistoryFilters) {
   return query ? `/tasks?${query}` : "/tasks";
 }
 
+function toggleStatus(
+  filters: RunHistoryFilters,
+  status: NonNullable<RunHistoryFilters["status"]>,
+): RunHistoryFilters {
+  const next = { ...filters };
+  if (next.status === status) delete next.status;
+  else next.status = status;
+  return next;
+}
+
+function toggleTeam(
+  filters: RunHistoryFilters,
+  teamId: string,
+): RunHistoryFilters {
+  const next = { ...filters };
+  if (next.teamId === teamId) delete next.teamId;
+  else next.teamId = teamId;
+  return next;
+}
 function formatRunTime(value: string) {
   return `${new Date(value).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 export function RunHistory({
+  facets,
+  filters,
   items,
 }: {
+  facets: RunHistoryFacets;
   filters: RunHistoryFilters;
   items: readonly RunHistoryItem[];
 }) {
-  const statuses = [...new Set(items.map((item) => item.status))];
-  const teams = [
-    ...new Map(items.map((item) => [item.team.id, item.team])).values(),
-  ];
+  const { statuses, teams } = facets;
 
   return (
     <section aria-label="Task history">
@@ -34,17 +57,20 @@ export function RunHistory({
           <Link href="/tasks/new">New task</Link>
         </div>
       </div>
-      <nav aria-label="Task history filters" className="segmented-links">
+      <nav
+        aria-label="Task history filters"
+        className="segmented-links run-history-filters"
+      >
         <Link href={historyHref({})}>All</Link>
         {statuses.map((status) => (
-          <Link href={historyHref({ status })} key={status}>
+          <Link href={historyHref(toggleStatus(filters, status))} key={status}>
             {status
               .replaceAll("_", " ")
               .replace(/^./, (letter) => letter.toUpperCase())}
           </Link>
         ))}
         {teams.map((team) => (
-          <Link href={historyHref({ teamId: team.id })} key={team.id}>
+          <Link href={historyHref(toggleTeam(filters, team.id))} key={team.id}>
             {team.name}
           </Link>
         ))}
