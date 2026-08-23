@@ -848,6 +848,17 @@ export async function completeDemoRun(
       },
     ],
   };
+  const recoveredOutlineMessage: ExecutionMessage = {
+    messageKey: "step:outline:result:0",
+    stepId: "outline",
+    senderKind: "agent",
+    senderAgentId: coordinator.id,
+    recipientAgentIds: [coordinator.id],
+    messageType: "result",
+    content: "Durable outline",
+    summary: "Durable outline summary",
+    metadata: { attempt: 0 },
+  };
   if (mode === "recovery") {
     run.status = "running";
     run.version = 4;
@@ -880,6 +891,24 @@ export async function completeDemoRun(
         attemptCount: 0,
       },
     ];
+    run.messages = mapCollaborationMessages(
+      [
+        {
+          sequence: 1,
+          message_key: recoveredOutlineMessage.messageKey,
+          step_id: recoveredOutlineMessage.stepId,
+          sender_kind: recoveredOutlineMessage.senderKind,
+          sender_agent_id: recoveredOutlineMessage.senderAgentId,
+          recipient_agent_ids: recoveredOutlineMessage.recipientAgentIds,
+          message_type: recoveredOutlineMessage.messageType,
+          content: recoveredOutlineMessage.content,
+          summary: recoveredOutlineMessage.summary,
+          metadata: recoveredOutlineMessage.metadata,
+          created_at: new Date().toISOString(),
+        },
+      ],
+      { agents: [coordinator] },
+    );
   }
   const record: RunExecutionRecord = {
     id: run.id,
@@ -894,7 +923,8 @@ export async function completeDemoRun(
   const touch = () => {
     run.updatedAt = new Date().toISOString();
   };
-  const messages: ExecutionMessage[] = [];
+  const messages: ExecutionMessage[] =
+    mode === "recovery" ? [recoveredOutlineMessage] : [];
   const recordMessage = (message: ExecutionMessage) => {
     if (!messages.some((item) => item.messageKey === message.messageKey)) {
       messages.push(message);
@@ -927,9 +957,8 @@ export async function completeDemoRun(
       return false;
     },
     async loadRecoveryState() {
-      if (mode !== "recovery") throw new Error("No durable recovery state");
       return {
-        plan: recoveryPlan,
+        plan: record.durablePlan ?? recoveryPlan,
         steps: run.steps.map((step) => ({
           id: step.id,
           durableId: step.id,
@@ -994,6 +1023,9 @@ export async function completeDemoRun(
     async completeRunWithMessage(_fence, _runId, output, message) {
       run.finalOutput = output;
       recordMessage(message);
+      record.state = transitionRun(record.state, { type: "COMPLETE" });
+      run.status = record.state.status;
+      run.version = record.state.version;
       touch();
     },
     async startStep(_fence, _runId, id, _agentId) {
@@ -1072,8 +1104,21 @@ export async function completeDemoRun(
   const responses =
     mode === "recovery"
       ? [
-          { output: "Fresh research" },
-          { output: "Reviewed research" },
+          { output: "Fresh research", summary: "Fresh research summary" },
+          {
+            decision: "accept",
+            feedback: "Research is durable.",
+            summary: "Research accepted",
+          },
+          {
+            output: "Reviewed research",
+            summary: "Reviewed research summary",
+          },
+          {
+            decision: "accept",
+            feedback: "Review is complete.",
+            summary: "Review accepted",
+          },
           { output: "Recovered final answer" },
         ]
       : [
@@ -1088,7 +1133,15 @@ export async function completeDemoRun(
               },
             ],
           },
-          { output: "Deterministic brief" },
+          {
+            output: "Deterministic brief",
+            summary: "Deterministic brief summary",
+          },
+          {
+            decision: "accept",
+            feedback: "The brief meets the criteria.",
+            summary: "Brief accepted",
+          },
           { output: "Deterministic brief" },
         ];
   await executeClaimedRun(

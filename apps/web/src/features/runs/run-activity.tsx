@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { createClient } from "../../lib/supabase/client";
@@ -59,9 +59,16 @@ export function RunActivity({
   steps: TimelineStep[];
 }) {
   const router = useRouter();
+  const refresh = useRef(router.refresh);
+  useEffect(() => {
+    refresh.current = router.refresh;
+  }, [router.refresh]);
   const [activeView, setActiveView] = useState<"collaboration" | "timeline">(
     "collaboration",
   );
+  const tabRefs = useRef<
+    Record<"collaboration" | "timeline", HTMLButtonElement | null>
+  >({ collaboration: null, timeline: null });
   const [activity, setActivity] = useState<RunActivityPage>(() => ({
     events: [...initialEvents],
     messages: [...initialMessages],
@@ -81,10 +88,10 @@ export function RunActivity({
     let subscribed = false;
 
     const fetchAfterCursors = async () => {
-      if (disposed) return;
+      if (disposed) return false;
       if (inFlight.current) {
         pending.current = true;
-        return;
+        return false;
       }
       inFlight.current = true;
       try {
@@ -97,7 +104,7 @@ export function RunActivity({
           const response = await fetch(`/api/runs/${runId}/events?${query}`, {
             cache: "no-store",
           });
-          if (!response.ok || disposed) return;
+          if (!response.ok || disposed) return false;
           const page = (await response.json()) as RunActivityPage;
           const changed = page.events.length > 0 || page.messages.length > 0;
           cursors.current = {
@@ -106,21 +113,22 @@ export function RunActivity({
           };
           if (changed) {
             setActivity((current) => mergeRunActivity(current, page));
-            router.refresh();
+            refresh.current();
           }
           if (
-            (page.events.length < PAGE_SIZE &&
+            ((page.events.length < PAGE_SIZE &&
               page.messages.length < PAGE_SIZE) ||
-            !changed
+              !changed) &&
+            !pending.current
           ) {
             break;
           }
         } while (!disposed);
+        return !disposed;
       } catch {
-        return;
+        return false;
       } finally {
         inFlight.current = false;
-        if (pending.current && !disposed) void fetchAfterCursors();
       }
     };
     const stopPolling = () => {
@@ -129,14 +137,21 @@ export function RunActivity({
         polling = undefined;
       }
     };
-    const startPolling = () => {
-      if (!polling) polling = setInterval(fetchAfterCursors, POLL_INTERVAL_MS);
-    };
+    function catchUp() {
+      void fetchAfterCursors().then((successful) => {
+        if (disposed) return;
+        if (successful && subscribed) stopPolling();
+        else startPolling();
+      });
+    }
+    function startPolling() {
+      if (!polling) polling = setInterval(catchUp, POLL_INTERVAL_MS);
+    }
 
-    void fetchAfterCursors();
+    startPolling();
+    catchUp();
     const client = createClient();
     if (!client) {
-      startPolling();
       return () => {
         disposed = true;
         stopPolling();
@@ -153,7 +168,7 @@ export function RunActivity({
           table: "run_events",
           filter: `run_id=eq.${runId}`,
         },
-        fetchAfterCursors,
+        catchUp,
       )
       .on(
         "postgres_changes",
@@ -163,18 +178,13 @@ export function RunActivity({
           table: "run_messages",
           filter: `run_id=eq.${runId}`,
         },
-        fetchAfterCursors,
+        catchUp,
       )
       .subscribe((status) => {
         if (disposed) return;
         subscribed = status === "SUBSCRIBED";
-        if (subscribed) {
-          void fetchAfterCursors().finally(() => {
-            if (subscribed && !disposed) stopPolling();
-          });
-        } else {
-          startPolling();
-        }
+        if (subscribed) catchUp();
+        else startPolling();
       });
 
     return () => {
@@ -183,7 +193,30 @@ export function RunActivity({
       stopPolling();
       void channel.unsubscribe();
     };
-  }, [router, runId]);
+  }, [runId]);
+  const selectTab = (next: "collaboration" | "timeline") => {
+    setActiveView(next);
+    tabRefs.current[next]?.focus();
+  };
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const next =
+      event.key === "Home"
+        ? "collaboration"
+        : event.key === "End"
+          ? "timeline"
+          : event.key === "ArrowRight"
+            ? activeView === "collaboration"
+              ? "timeline"
+              : "collaboration"
+            : event.key === "ArrowLeft"
+              ? activeView === "timeline"
+                ? "collaboration"
+                : "timeline"
+              : null;
+    if (next === null) return;
+    event.preventDefault();
+    selectTab(next);
+  };
 
   return (
     <div className="run-activity">
@@ -197,7 +230,12 @@ export function RunActivity({
           aria-selected={activeView === "collaboration"}
           id="collaboration-tab"
           onClick={() => setActiveView("collaboration")}
+          onKeyDown={handleTabKeyDown}
+          ref={(node) => {
+            tabRefs.current.collaboration = node;
+          }}
           role="tab"
+          tabIndex={activeView === "collaboration" ? 0 : -1}
           type="button"
         >
           Collaboration
@@ -207,7 +245,12 @@ export function RunActivity({
           aria-selected={activeView === "timeline"}
           id="timeline-tab"
           onClick={() => setActiveView("timeline")}
+          onKeyDown={handleTabKeyDown}
+          ref={(node) => {
+            tabRefs.current.timeline = node;
+          }}
           role="tab"
+          tabIndex={activeView === "timeline" ? 0 : -1}
           type="button"
         >
           Timeline
