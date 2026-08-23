@@ -18,6 +18,7 @@ test("shows observed fake-runtime health after a durable demo run completes", as
   ).toBe(204);
 
   await page.reload();
+  await page.getByRole("tab", { name: "Timeline" }).click();
   const steps = page.getByLabel("Run timeline").getByRole("article");
   await expect(steps).toHaveCount(3);
   await expect(steps.nth(0)).toContainText("Durable outline");

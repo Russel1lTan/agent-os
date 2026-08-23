@@ -577,12 +577,14 @@ describe("memory execution context", () => {
 
   it("does not inject irrelevant memory but still persists a zero-selection audit", async () => {
     const runtime = new RecordingRuntime();
-    const store = new InMemoryStore(executionRecord());
+    const run = executionRecord();
+    run.goal = "Draft a payroll policy";
+    const store = new InMemoryStore(run);
     const audits = new InMemoryAudits();
     const irrelevant = memory(
       "80000000-0000-4000-8000-000000000006",
       { type: "global" },
-      "Quarterly payroll policy",
+      "Reviewed evidence brief guidance",
       10,
     );
 
@@ -599,6 +601,13 @@ describe("memory execution context", () => {
       queueItem,
     );
 
+    expect(
+      audits.retrievalLogs.every(
+        (log) =>
+          Array.isArray(log.selectedMemoryIds) &&
+          log.selectedMemoryIds.length === 0,
+      ),
+    ).toBe(true);
     expect(audits.retrievalLogs[0]).toMatchObject({
       candidateCount: 1,
       selectedMemoryIds: [],

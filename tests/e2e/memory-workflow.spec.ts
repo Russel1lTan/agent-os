@@ -64,7 +64,7 @@ test("requires an explicit reviewed save before completed demo output becomes du
   const laterAudit = audit
     .getByRole("article")
     .filter({ hasText: `Run: ${laterRunId}` });
-  await expect(laterAudit).toHaveCount(3);
+  await expect(laterAudit).toHaveCount(7);
   await expect(
     laterAudit.first().getByText("1 selected of 1 candidates"),
   ).toBeVisible();
@@ -96,7 +96,7 @@ test("requires an explicit reviewed save before completed demo output becomes du
     .getByLabel("Retrieval audit")
     .getByRole("article")
     .filter({ hasText: `Run: ${irrelevantRunId}` });
-  await expect(irrelevantAudit).toHaveCount(3);
+  await expect(irrelevantAudit).toHaveCount(7);
   await expect(
     irrelevantAudit.first().getByText("0 selected of 1 candidates"),
   ).toBeVisible();

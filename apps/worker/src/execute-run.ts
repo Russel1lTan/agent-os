@@ -276,7 +276,7 @@ async function buildContext(
   const taskContent = input.beforeGoal.filter(Boolean).join("\n");
   const startedAt = Date.now();
   const candidates = await memory.listCandidates(run.ownerId);
-  const terms = queryTerms(`${taskContent}\n${run.goal}`);
+  const terms = queryTerms(run.goal);
   const selection = selectMemories(candidates, {
     ownerId: run.ownerId,
     allowedScopes: allowedScopes(run.snapshot, input.agentId),
