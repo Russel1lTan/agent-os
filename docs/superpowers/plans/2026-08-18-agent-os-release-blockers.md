@@ -25,10 +25,12 @@
 ### Task 1: Fail-Closed OpenAI Temperature Capability
 
 **Files:**
+
 - Modify: `packages/model-runtime/src/openai-runtime.test.ts`
 - Modify: `packages/model-runtime/src/openai-runtime.ts`
 
 **Interfaces:**
+
 - Consumes: `GenerateRequest.temperature?: number` and `GenerateRequest.model: string`.
 - Produces: `supportsTemperature(model: string): boolean` whose default for unknown identifiers is `false`.
 
@@ -47,27 +49,30 @@ it.each([
   ["gpt-5.3-codex", false],
   ["o4-mini", false],
   ["future-openai-model", false],
-] as const)("applies fail-closed temperature capability for %s", async (model, supported) => {
-  const client = new ScriptedClient([
-    response(JSON.stringify({ answer: "Bounded" })),
-  ]);
+] as const)(
+  "applies fail-closed temperature capability for %s",
+  async (model, supported) => {
+    const client = new ScriptedClient([
+      response(JSON.stringify({ answer: "Bounded" })),
+    ]);
 
-  await new OpenAIRuntime(client).generate({
-    purpose: "execution",
-    model,
-    temperature: 0.35,
-    maxOutputTokens: 777,
-    messages: [],
-    schema: ResultSchema,
-  });
+    await new OpenAIRuntime(client).generate({
+      purpose: "execution",
+      model,
+      temperature: 0.35,
+      maxOutputTokens: 777,
+      messages: [],
+      schema: ResultSchema,
+    });
 
-  expect(client.requests[0]?.body).toMatchObject({ max_output_tokens: 777 });
-  if (supported) {
-    expect(client.requests[0]?.body).toMatchObject({ temperature: 0.35 });
-  } else {
-    expect(client.requests[0]?.body).not.toHaveProperty("temperature");
-  }
-});
+    expect(client.requests[0]?.body).toMatchObject({ max_output_tokens: 777 });
+    if (supported) {
+      expect(client.requests[0]?.body).toMatchObject({ temperature: 0.35 });
+    } else {
+      expect(client.requests[0]?.body).not.toHaveProperty("temperature");
+    }
+  },
+);
 ```
 
 - [ ] **Step 2: Run the matrix and confirm RED**
@@ -111,10 +116,12 @@ git commit -m "fix: fail closed on model sampling capability"
 ### Task 2: Leak-Free Worker Poll Delay
 
 **Files:**
+
 - Modify: `apps/worker/src/main.test.ts`
 - Modify: `apps/worker/src/main.ts`
 
 **Interfaces:**
+
 - Consumes: `runWorkerLoop({ signal, pollMinMs, pollMaxMs, iteration })`.
 - Produces: a polling delay that owns at most one abort listener while active and zero after resolving.
 
@@ -192,6 +199,7 @@ git commit -m "fix: release worker poll listeners"
 ### Task 3: Authoritative Lease Windows and Cancellable Renewal
 
 **Files:**
+
 - Modify: `packages/persistence/src/ports.ts`
 - Modify: `packages/persistence/src/supabase/sql-executor.ts`
 - Modify: `packages/persistence/src/supabase/queue-repository.ts`
@@ -205,6 +213,7 @@ git commit -m "fix: release worker poll listeners"
 - Modify: `apps/web/src/lib/run-data.ts`
 
 **Interfaces:**
+
 - Produces: `LeaseWindow = { expiresAt: string; remainingMs: number }`.
 - Changes: `QueueItem` gains required `leaseRemainingMs: number`.
 - Changes: `QueueRepository.renew(id, token, seconds, signal?): Promise<LeaseWindow>`.
@@ -367,6 +376,7 @@ git commit -m "fix: use cancellable authoritative leases"
 ### Task 4: Atomic Pause and Cancel Settlement
 
 **Files:**
+
 - Create via Supabase CLI: the timestamped migration whose basename ends in `_settle_execution_control.sql`
 - Modify: `supabase/tests/queue_leasing.test.sql`
 - Modify: `apps/worker/src/supabase-execution-store.ts`
@@ -376,6 +386,7 @@ git commit -m "fix: use cancellable authoritative leases"
 - Modify: `apps/worker/src/control-race.integration.test.ts`
 
 **Interfaces:**
+
 - Produces SQL: `private.settle_execution_control(uuid, uuid)`.
 - Produces TypeScript: `settleRequestedControl(fence): Promise<{ action: "pause" | "cancel"; state: RunState } | null>`.
 - Removes from `ExecuteRunStore`: `getRequestedControl` and `pauseQueueItem`.
@@ -626,6 +637,7 @@ git commit -m "fix: settle worker controls atomically"
 ### Task 5: Terminal-Safe Exhaustion and Reclaim
 
 **Files:**
+
 - Create: `apps/worker/src/exhaustion.ts`
 - Create: `apps/worker/src/exhaustion.test.ts`
 - Modify: `apps/worker/src/recovery.ts`
@@ -634,6 +646,7 @@ git commit -m "fix: settle worker controls atomically"
 - Modify: `apps/worker/src/main.test.ts`
 
 **Interfaces:**
+
 - Produces: `ExhaustedDisposition = "dead" | "handled"`.
 - Changes: `WorkerIterationDependencies.onExhausted(item, error): Promise<ExhaustedDisposition>`.
 - Produces: `handleExhaustedRun(store, item, error): Promise<ExhaustedDisposition>`.
@@ -723,9 +736,11 @@ git commit -m "fix: preserve terminal work across acknowledgement errors"
 ### Task 6: Execute the User-Approved Focused Verification Matrix
 
 **Files:**
+
 - Modify only if evidence needs recording: `.superpowers/sdd/2026-08-17-agent-os-mvp/progress.md`
 
 **Interfaces:**
+
 - Consumes the five implementation commits.
 - Produces a six-group verification record and scoped diff review.
 

@@ -27,6 +27,7 @@
 ### Task 1: Collaboration domain and runtime contracts
 
 **Files:**
+
 - Modify: `packages/domain/src/orchestrator.ts`
 - Modify: `packages/domain/src/orchestrator.test.ts`
 - Modify: `packages/model-runtime/src/model-runtime.ts`
@@ -34,6 +35,7 @@
 - Modify: `packages/persistence/src/ports.ts`
 
 **Interfaces:**
+
 - Produces: `AgentStepResultSchema` with `{ output, summary }`.
 - Produces: `CoordinatorReviewSchema` with `{ decision, feedback, summary }`.
 - Produces: model request class `review` across `GenerateRequest`, `ModelAttempt`, and persisted `UsageRecord`.
@@ -41,14 +43,20 @@
 - [ ] **Step 1: Write failing domain and FakeRuntime tests**
 
 ```ts
-expect(AgentStepResultSchema.parse({ output: "Evidence", summary: "Evidence found" }))
-  .toEqual({ output: "Evidence", summary: "Evidence found" });
+expect(
+  AgentStepResultSchema.parse({
+    output: "Evidence",
+    summary: "Evidence found",
+  }),
+).toEqual({ output: "Evidence", summary: "Evidence found" });
 expect(() => AgentStepResultSchema.parse({ output: "Evidence" })).toThrow();
-expect(CoordinatorReviewSchema.parse({
-  decision: "revise",
-  feedback: "Add a primary source",
-  summary: "Primary source missing",
-})).toMatchObject({ decision: "revise" });
+expect(
+  CoordinatorReviewSchema.parse({
+    decision: "revise",
+    feedback: "Add a primary source",
+    summary: "Primary source missing",
+  }),
+).toMatchObject({ decision: "revise" });
 ```
 
 Add a FakeRuntime request with `purpose: "review"` and assert the attempt callback receives `requestClass: "review"`.
@@ -92,10 +100,12 @@ git commit -m "feat: define agent collaboration contracts"
 ### Task 2: Append-only, fenced collaboration persistence
 
 **Files:**
+
 - Create with CLI: `supabase/migrations/*_run_messages.sql`
 - Create: `supabase/tests/run_messages.test.sql`
 
 **Interfaces:**
+
 - Consumes: existing `queue_items.lease_token`, Run owner fence, and queue-row-then-run-row lock order.
 - Produces: `public.run_messages` and private RPCs `append_execution_message`, `complete_execution_step_with_message`, and `complete_execution_run_with_message`.
 
@@ -180,12 +190,14 @@ git commit -m "feat: persist fenced agent conversations"
 ### Task 3: Worker store message API
 
 **Files:**
+
 - Modify: `apps/worker/src/execute-run.ts`
 - Modify: `apps/worker/src/supabase-execution-store.ts`
 - Modify: `apps/worker/src/supabase-execution-store.test.ts`
 - Modify: every worker/web test double implementing `ExecuteRunStore`
 
 **Interfaces:**
+
 - Produces: `ExecutionMessage` and the three store methods from the spec.
 - Consumes: Task 2 private RPC signatures.
 
@@ -195,7 +207,13 @@ Assert exact parameter forwarding and JSON serialization for:
 
 ```ts
 await store.appendMessage(fence, RUN_ID, message);
-await store.completeStepWithMessage(fence, RUN_ID, STEP_ID, "accepted", message);
+await store.completeStepWithMessage(
+  fence,
+  RUN_ID,
+  STEP_ID,
+  "accepted",
+  message,
+);
 await store.completeRunWithMessage(fence, RUN_ID, "final", message);
 ```
 
@@ -216,7 +234,15 @@ export type ExecutionMessage = Readonly<{
   senderKind: "coordinator" | "agent" | "system";
   senderAgentId: string | null;
   recipientAgentIds: string[];
-  messageType: "planning" | "delegation" | "result" | "review" | "revision" | "handoff" | "synthesis" | "final";
+  messageType:
+    | "planning"
+    | "delegation"
+    | "result"
+    | "review"
+    | "revision"
+    | "handoff"
+    | "synthesis"
+    | "final";
   content: string;
   summary: string;
   metadata: Record<string, unknown>;
@@ -241,11 +267,13 @@ git commit -m "feat: add execution conversation store"
 ### Task 4: Real multi-Agent review and revision flow
 
 **Files:**
+
 - Modify: `apps/worker/src/execute-run.ts`
 - Modify: `apps/worker/src/execute-run.test.ts`
 - Modify: `apps/worker/src/memory-context.test.ts`
 
 **Interfaces:**
+
 - Consumes: `CoordinatorReviewSchema`, `ExecutionMessage`, and Task 3 store methods.
 - Produces: deterministic planning/delegation/result/review/revision/synthesis/final message order.
 
@@ -262,7 +290,7 @@ Use a two-Agent snapshot and FakeRuntime responses in this order:
   { output: "Edited answer", summary: "Edited answer summary" },
   { decision: "accept", feedback: "Ready", summary: "Accepted" },
   { output: "Final answer" },
-]
+];
 ```
 
 Assert sender IDs, recipient IDs, stable keys, one revision only, accepted revised output, and review usage records. Inspect FakeRuntime requests and assert the Editor sees the accepted dependency summary but not unrelated full chat or system prompts from other Agents.
@@ -295,6 +323,7 @@ git commit -m "feat: orchestrate reviewed agent collaboration"
 ### Task 5: Discoverable task history
 
 **Files:**
+
 - Create: `apps/web/src/app/(app)/tasks/page.tsx`
 - Create: `apps/web/src/features/tasks/run-history.tsx`
 - Create: `apps/web/src/features/tasks/run-history.test.tsx`
@@ -304,6 +333,7 @@ git commit -m "feat: orchestrate reviewed agent collaboration"
 - Modify: `apps/web/src/lib/dashboard-health.test.ts`
 
 **Interfaces:**
+
 - Produces: `loadRunHistory(ownerId, { status, teamId })` returning at most 50 immutable `RunHistoryItem` rows.
 
 - [ ] **Step 1: Write failing mapping and component tests**
@@ -336,6 +366,7 @@ git commit -m "feat: add task run history"
 ### Task 6: Collaboration chat and incremental activity UI
 
 **Files:**
+
 - Create: `apps/web/src/features/runs/collaboration-chat.tsx`
 - Create: `apps/web/src/features/runs/collaboration-chat.test.tsx`
 - Create: `apps/web/src/features/runs/run-activity.tsx`
@@ -347,6 +378,7 @@ git commit -m "feat: add task run history"
 - Modify: `apps/web/src/app/globals.css`
 
 **Interfaces:**
+
 - Produces: `CollaborationMessage` mapped through frozen Agent identity.
 - Produces: incremental API `{ events, messages }` with `eventCursor` and `messageCursor`.
 
@@ -380,11 +412,13 @@ git commit -m "feat: show live agent collaboration"
 ### Task 7: Deterministic multi-Agent demo
 
 **Files:**
+
 - Modify: `apps/web/src/lib/run-data.ts`
 - Modify: `apps/web/src/lib/dashboard-health.test.ts`
 - Modify: `tests/e2e/run-workflow.spec.ts`
 
 **Interfaces:**
+
 - Consumes: production `executeClaimedRun` collaboration path.
 - Produces: demo Run history plus at least two Agent senders and one review/revision exchange.
 
@@ -418,10 +452,12 @@ git commit -m "feat: demonstrate multi-agent collaboration"
 ### Task 8: Integrated verification and documentation
 
 **Files:**
+
 - Modify: `docs/development.md`
 - Modify: `docs/deployment.md`
 
 **Interfaces:**
+
 - Consumes: all prior tasks.
 - Produces: documented local workflow and release evidence.
 
