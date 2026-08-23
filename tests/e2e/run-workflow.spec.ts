@@ -1,6 +1,6 @@
 import { expect, test } from "./fixtures";
 
-test("submits, completes, and reloads a durable demo run without OpenAI", async ({
+test("submits, completes, and reopens a durable multi-agent demo run without OpenAI", async ({
   page,
 }) => {
   await page.goto("/tasks/new");
@@ -15,7 +15,20 @@ test("submits, completes, and reloads a durable demo run without OpenAI", async 
     `/api/demo/runs/${runId}/complete`,
   );
   expect(completion.status()).toBe(204);
-  await page.reload();
-  await expect(page.getByText("Deterministic brief").first()).toBeVisible();
+  await page.goto("/tasks");
+  await page.getByRole("link", { name: "View run" }).click();
+  await expect(page).toHaveURL(new RegExp(`/runs/${runId}$`));
+  await expect(page.getByText("Research lead").first()).toBeVisible();
+  await expect(page.getByText("Editor").first()).toBeVisible();
+  await expect(page.getByText("Revision").first()).toBeVisible();
+  await expect(page.getByText("Review").first()).toBeVisible();
+  await page.getByRole("tab", { name: "Timeline" }).click();
+  await expect(page.getByRole("heading", { name: "Timeline" })).toBeVisible();
+  await expect(
+    page.getByText("Deterministic editorial brief").first(),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Token budget" }),
+  ).toBeVisible();
   await expect(page.getByText("Completed").first()).toBeVisible();
 });

@@ -3,12 +3,10 @@ import {
   estimateMemoryTokens,
   IdSchema,
   transitionRun,
-  type Agent,
   type MemoryItem,
   type RunAction,
   type RunStatus,
   type RunState,
-  type Team,
 } from "@agent-os/domain";
 import { FakeRuntime } from "@agent-os/model-runtime";
 import type {
@@ -23,6 +21,10 @@ import {
 } from "../../../worker/src/execute-run";
 
 import { isDemoMode } from "./demo-mode";
+import {
+  createAgentDefinitionRepository,
+  createTeamDefinitionRepository,
+} from "./definition-repositories";
 import { createClient } from "./supabase/server";
 import type { TimelineEvent, TimelineStep } from "@/features/runs/run-timeline";
 import type { CollaborationMessage } from "@/features/runs/collaboration-chat";
@@ -188,6 +190,7 @@ type DemoRunDetail = RunDetail & {
   teamName: string;
   updatedAt: string;
   queueStatus: "queued" | "leased" | "completed" | "dead";
+  snapshot: Readonly<ReturnType<typeof createRunSnapshot>>;
 };
 
 const DEMO_RUNS_KEY = "__agentOsDemoRuns";
@@ -197,6 +200,21 @@ const demoRuns = ((
   }
 )[DEMO_RUNS_KEY] ??= new Map<string, DemoRunDetail>());
 
+async function snapshotDemoTeam(ownerId: string, teamId: string) {
+  const teams = await createTeamDefinitionRepository();
+  const agents = await createAgentDefinitionRepository();
+  const team = await teams.findById(ownerId, teamId);
+  if (!team) throw new Error("Selected team was not found");
+  const members = await Promise.all(
+    team.members.map(async ({ agentId }) => {
+      const agent = await agents.findById(ownerId, agentId);
+      if (!agent)
+        throw new Error(`Selected team member ${agentId} was not found`);
+      return agent;
+    }),
+  );
+  return createRunSnapshot({ team, agents: members, skills: [] });
+}
 export async function loadRunHistory(
   ownerId: string,
   filters: RunHistoryFilters = {},
@@ -697,13 +715,14 @@ export async function submitTaskRun(
   },
 ) {
   if (isDemoMode()) {
+    const snapshot = await snapshotDemoTeam(ownerId, input.teamId);
     const id = crypto.randomUUID();
     const updatedAt = new Date().toISOString();
     demoRuns.set(id, {
       id,
       ownerId,
       teamId: input.teamId,
-      teamName: "Briefing desk",
+      teamName: snapshot.team.name,
       goal: input.goal,
       status: "queued",
       version: 0,
@@ -723,10 +742,13 @@ export async function submitTaskRun(
       usage: [],
       memoryScopes: [
         { type: "global" },
-        { type: "agent", id: "11111111-1111-4111-8111-111111111111" },
-        { type: "agent", id: "22222222-2222-4222-8222-222222222222" },
-        { type: "team", id: "44444444-4444-4444-8444-444444444444" },
+        ...snapshot.agents.map((agent) => ({
+          type: "agent" as const,
+          id: agent.id,
+        })),
+        { type: "team", id: snapshot.team.id },
       ],
+      snapshot,
       updatedAt,
       queueStatus: "queued",
     });
@@ -783,46 +805,14 @@ export async function completeDemoRun(
   if (!isDemoMode()) throw new Error("Not found");
   const run = demoRuns.get(runId);
   if (!run) throw new Error("Run not found");
-  const coordinator: Agent = {
-    id: "11111111-1111-4111-8111-111111111111",
-    ownerId: run.ownerId,
-    name: "Research lead",
-    avatar: "RL",
-    description: "",
-    systemPrompt: "Return concise evidence.",
-    model: {
-      provider: "openai",
-      model: "demo",
-      temperature: 0,
-      maxOutputTokens: 100,
-    },
-    memoryPolicy: {
-      allowedScopes: ["global", "agent", "team"],
-      budgetPercent: 15,
-    },
-    skillLinks: [],
-    version: 1,
-    archivedAt: null,
-  };
-  const team: Team = {
-    id: run.teamId,
-    ownerId: run.ownerId,
-    name: "Briefing desk",
-    description: "",
-    instructions: "Plan then answer.",
-    coordinatorAgentId: coordinator.id,
-    memoryBudgetPercent: 15,
-    members: [
-      {
-        agentId: coordinator.id,
-        responsibility: "Coordinate",
-        position: 0,
-        canReceiveDelegation: true,
-      },
-    ],
-    version: 1,
-    archivedAt: null,
-  };
+  const snapshot = run.snapshot;
+  const coordinator = snapshot.agents.find(
+    (agent) => agent.id === snapshot.team.coordinatorAgentId,
+  );
+  const editor = snapshot.agents.find((agent) => agent.id !== coordinator?.id);
+  if (!coordinator || !editor) {
+    throw new Error("Demo collaboration requires a coordinator and an editor");
+  }
   const recoveryPlan = {
     steps: [
       {
@@ -907,7 +897,7 @@ export async function completeDemoRun(
           created_at: new Date().toISOString(),
         },
       ],
-      { agents: [coordinator] },
+      { agents: snapshot.agents },
     );
   }
   const record: RunExecutionRecord = {
@@ -918,7 +908,7 @@ export async function completeDemoRun(
     durablePlan: mode === "recovery" ? recoveryPlan : null,
     inputTokenBudget: run.inputTokenBudget,
     memoryBudgetPercent: run.memoryBudgetPercent,
-    snapshot: createRunSnapshot({ team, agents: [coordinator], skills: [] }),
+    snapshot,
   };
   const touch = () => {
     run.updatedAt = new Date().toISOString();
@@ -1017,14 +1007,18 @@ export async function completeDemoRun(
     },
     async savePlan(_fence, _runId, plan) {
       run.steps = (
-        plan as { steps: Array<{ id: string; objective: string }> }
+        plan as {
+          steps: Array<{ id: string; objective: string; agentId: string }>;
+        }
       ).steps.map((step, position) => ({
         id: step.id,
         position,
         objective: step.objective,
         status: "pending" as const,
         output: null,
-        assigneeName: coordinator.name,
+        assigneeName:
+          record.snapshot.agents.find((agent) => agent.id === step.agentId)
+            ?.name ?? "Unknown agent",
         attemptCount: 0,
       }));
       touch();
@@ -1144,24 +1138,49 @@ export async function completeDemoRun(
           {
             steps: [
               {
-                id: `${run.id}-step`,
+                id: `${run.id}-research`,
                 agentId: coordinator.id,
-                objective: run.goal,
-                completionCriteria: "Return a deterministic brief",
+                objective: `Research evidence for: ${run.goal}`,
+                completionCriteria:
+                  "Return concise evidence and a handoff summary",
                 dependsOn: [],
+              },
+              {
+                id: `${run.id}-editorial`,
+                agentId: editor.id,
+                objective: "Turn the accepted research into an editorial brief",
+                completionCriteria:
+                  "Return a concise, evidence-led editorial brief",
+                dependsOn: [`${run.id}-research`],
               },
             ],
           },
           {
-            output: "Deterministic brief",
-            summary: "Deterministic brief summary",
+            output: "Initial research notes lack a clear recommendation.",
+            summary: "Initial evidence gathered",
+          },
+          {
+            decision: "revise",
+            feedback:
+              "Add the recommendation and make the evidence actionable.",
+            summary: "Research needs an actionable recommendation",
+          },
+          {
+            output:
+              "Revised research: evidence supports the recommended product direction.",
+            summary: "Evidence and recommendation ready for editorial handoff",
+          },
+          {
+            output:
+              "Deterministic editorial brief based on the accepted research.",
+            summary: "Editorial brief drafted from accepted research",
           },
           {
             decision: "accept",
-            feedback: "The brief meets the criteria.",
-            summary: "Brief accepted",
+            feedback: "The editorial brief is concise and evidence-led.",
+            summary: "Editorial brief accepted",
           },
-          { output: "Deterministic brief" },
+          { output: "Deterministic editorial brief" },
         ];
   await executeClaimedRun(
     { runtime: new FakeRuntime(responses), store, memory, audits },

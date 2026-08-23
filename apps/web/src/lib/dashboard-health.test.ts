@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  completeDemoRun,
   deriveDashboardHealth,
   loadDashboardHealth,
+  loadRunDetail,
+  loadRunHistory,
   submitTaskRun,
 } from "./run-data";
 
@@ -46,6 +49,35 @@ describe("dashboard health", () => {
     ).resolves.toMatchObject({ runtimeStatus: "unknown", observedRuns: 0 });
   });
 
+  it("keeps multi-agent demo history after production execution", async () => {
+    const runId = await submitTaskRun(OWNER_ID, {
+      teamId: "44444444-4444-4444-8444-444444444444",
+      goal: "Prepare an evidence-led product brief",
+      inputTokenBudget: 2_000,
+      memoryBudgetPercent: 15,
+    });
+
+    await completeDemoRun(runId);
+
+    await expect(loadRunHistory(OWNER_ID)).resolves.toContainEqual(
+      expect.objectContaining({ id: runId, status: "completed" }),
+    );
+    const detail = await loadRunDetail(OWNER_ID, runId);
+    expect(detail?.messages.map(({ sender }) => sender.name)).toEqual(
+      expect.arrayContaining(["Research lead", "Editor"]),
+    );
+    expect(detail?.messages.map(({ messageType }) => messageType)).toEqual(
+      expect.arrayContaining([
+        "planning",
+        "delegation",
+        "review",
+        "revision",
+        "final",
+      ]),
+    );
+    expect(detail?.finalOutput).toContain("editorial");
+    expect(detail?.usage.length).toBeGreaterThan(0);
+  });
   it("reports a recent unexpired worker claim as healthy evidence", () => {
     expect(
       deriveDashboardHealth({

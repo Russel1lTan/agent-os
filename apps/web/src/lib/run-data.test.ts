@@ -126,7 +126,7 @@ describe("demo collaboration schema compatibility", () => {
     const detail = await loadRunDetail(ownerId, runId);
 
     expect(detail?.events.map(({ sequence }) => sequence)).toEqual([
-      1, 2, 3, 4, 5, 6, 7,
+      1, 2, 3, 4, 5, 6, 7, 8,
     ]);
     expect(
       detail?.events.map(({ eventType, payload }) => ({ eventType, payload })),
@@ -137,7 +137,11 @@ describe("demo collaboration schema compatibility", () => {
       { eventType: "run_started", payload: {} },
       {
         eventType: "step_completed",
-        payload: { stepId: `${runId}-step` },
+        payload: { stepId: `${runId}-research` },
+      },
+      {
+        eventType: "step_completed",
+        payload: { stepId: `${runId}-editorial` },
       },
       { eventType: "synthesis_started", payload: {} },
       { eventType: "run_completed", payload: { status: "completed" } },
