@@ -267,20 +267,7 @@ begin
       and v_existing_message.metadata = coalesce(p_message -> 'metadata', '{}'::jsonb)
     then return;
     end if;
-    if v_run.final_output is not distinct from p_output and not found then
-      insert into public.run_messages (
-        owner_id, run_id, step_id, message_key, sender_kind, sender_agent_id,
-        recipient_agent_ids, message_type, content, summary, metadata
-      ) values (
-        v_run.owner_id, v_run.id, nullif(p_message ->> 'stepId', '')::uuid,
-        p_message ->> 'messageKey', p_message ->> 'senderKind',
-        nullif(p_message ->> 'senderAgentId', '')::uuid,
-        coalesce(array(select jsonb_array_elements_text(coalesce(p_message -> 'recipientAgentIds', '[]'::jsonb))::uuid), '{}'::uuid[]),
-        p_message ->> 'messageType', p_message ->> 'content', p_message ->> 'summary',
-        coalesce(p_message -> 'metadata', '{}'::jsonb)
-      );
-      return;
-    end if;
+
     raise exception 'completed run retry conflicts' using errcode = '55000';
   end if;
 

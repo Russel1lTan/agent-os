@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, private, extensions;
 
-select plan(37);
+select plan(39);
 
 insert into auth.users (id, email)
 values
@@ -314,6 +314,22 @@ select is(
   (select count(*)::integer from public.run_events where run_id = '60000000-0000-4000-8000-000000000120' and event_type = 'run_completed'),
   1,
   'an identical completed-Run retry does not duplicate its event'
+);select throws_ok(
+  $$select private.complete_execution_run_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    'Final answer cites the primary evidence.',
+    '{"messageKey":"run:terminal-new-final","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"final","content":"Final answer cites the primary evidence.","summary":"Final answer ready.","metadata":{}}'::jsonb
+  )$$,
+  '55000',
+  'completed run retry conflicts',
+  'a completed Run cannot append a new final message key'
+);
+select is(
+  (select count(*)::integer from public.run_messages where run_id = '60000000-0000-4000-8000-000000000120' and message_key = 'run:terminal-new-final'),
+  0,
+  'a completed Run leaves no new final message behind'
 );
 select throws_ok(
   $$select private.complete_execution_run_with_message(
