@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   AgentStepResultSchema,
   CoordinatorReviewSchema,
+  ModelConfigSchema,
+  SynthesisResultSchema,
   createRunSnapshot,
   validateCoordinatorPlan,
   type Agent,
@@ -138,5 +140,59 @@ describe("collaboration result contracts", () => {
         summary: "Primary source missing",
       }),
     ).toMatchObject({ decision: "revise" });
+  });
+
+  it("accepts message-sized model output and rejects output that persistence cannot store", () => {
+    const boundary = "x".repeat(100_000);
+
+    expect(
+      AgentStepResultSchema.parse({ output: boundary, summary: "Boundary" })
+        .output,
+    ).toHaveLength(100_000);
+    expect(
+      SynthesisResultSchema.parse({ output: boundary }).output,
+    ).toHaveLength(100_000);
+    expect(() =>
+      AgentStepResultSchema.parse({
+        output: `${boundary}x`,
+        summary: "Too large",
+      }),
+    ).toThrow();
+    expect(() =>
+      SynthesisResultSchema.parse({ output: `${boundary}x` }),
+    ).toThrow();
+  });
+
+  it("bounds configured model output to the collaboration persistence envelope", () => {
+    const config = {
+      provider: "openai",
+      model: "gpt-5",
+      temperature: 0.2,
+      maxOutputTokens: 25_000,
+    };
+
+    expect(ModelConfigSchema.parse(config)).toEqual(config);
+    expect(() =>
+      ModelConfigSchema.parse({
+        ...config,
+        maxOutputTokens: 25_001,
+      }),
+    ).toThrow();
+  });
+
+  it("rejects a plan whose bounded fields could overflow a collaboration message", () => {
+    expect(() =>
+      validateCoordinatorPlan(
+        {
+          steps: [
+            {
+              ...step("research"),
+              objective: "x".repeat(10_001),
+            },
+          ],
+        },
+        snapshot,
+      ),
+    ).toThrow();
   });
 });

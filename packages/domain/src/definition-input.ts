@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-import { AgentSkillLinkSchema, IdSchema, MemoryScopeSchema } from "./agent.js";
+import {
+  AgentSkillLinkSchema,
+  IdSchema,
+  MAX_MODEL_OUTPUT_TOKENS,
+  MemoryScopeSchema,
+} from "./agent.js";
 import { TeamMemberSchema } from "./team.js";
 
 export const AgentDefinitionInputSchema = z.object({
@@ -10,7 +15,11 @@ export const AgentDefinitionInputSchema = z.object({
   systemPrompt: z.string().trim().min(1, "Enter system instructions"),
   model: z.string().trim().min(1, "Choose an OpenAI model"),
   temperature: z.coerce.number().min(0).max(2),
-  maxOutputTokens: z.coerce.number().int().positive(),
+  maxOutputTokens: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(MAX_MODEL_OUTPUT_TOKENS),
   memoryBudgetPercent: z.coerce.number().int().min(0).max(50),
   allowedScopes: z.string().transform((value, context) => {
     const result = z.array(MemoryScopeSchema).safeParse(

@@ -6,7 +6,11 @@ import type {
   GenerateResult,
   ModelRuntime,
 } from "@agent-os/model-runtime";
-import { SupabaseQueueRepository, type QueueItem } from "@agent-os/persistence";
+import {
+  RunVersionConflictError,
+  SupabaseQueueRepository,
+  type QueueItem,
+} from "@agent-os/persistence";
 import {
   createPostgresExecutor,
   type CloseableSqlExecutor,
@@ -31,11 +35,23 @@ async function removeFixture(executor: CloseableSqlExecutor): Promise<void> {
        execute 'alter table public.run_events disable trigger run_events_append_only';
        execute 'alter table public.run_messages disable trigger run_messages_append_only';
        delete from public.run_events
-       where run_id = '60000000-0000-4000-8000-000000000399';
+       where run_id in (
+         '60000000-0000-4000-8000-000000000397',
+         '60000000-0000-4000-8000-000000000398',
+         '60000000-0000-4000-8000-000000000399'
+       );
        delete from public.runs
-       where id = '60000000-0000-4000-8000-000000000399';
+       where id in (
+         '60000000-0000-4000-8000-000000000397',
+         '60000000-0000-4000-8000-000000000398',
+         '60000000-0000-4000-8000-000000000399'
+       );
        delete from public.tasks
-       where id = '50000000-0000-4000-8000-000000000399';
+       where id in (
+         '50000000-0000-4000-8000-000000000397',
+         '50000000-0000-4000-8000-000000000398',
+         '50000000-0000-4000-8000-000000000399'
+       );
        execute 'alter table public.run_messages enable trigger run_messages_append_only';
        execute 'alter table public.run_events enable trigger run_events_append_only';
      exception when others then
@@ -407,6 +423,104 @@ describe.skipIf(DATABASE_URL === undefined)(
       expect(synthesisRequests).toBe(1);
     });
 
+    it.each([
+      { boundary: "append" as const, suffix: "397", control: "pause" as const },
+      { boundary: "step" as const, suffix: "398", control: "cancel" as const },
+    ])(
+      "settles a real two-connection $control race at the $boundary boundary",
+      async ({ boundary, suffix, control }) => {
+        const taskId = `50000000-0000-4000-8000-000000000${suffix}`;
+        const runId = `60000000-0000-4000-8000-000000000${suffix}`;
+        const queueId = `70000000-0000-4000-8000-000000000${suffix}`;
+        const leaseToken = `90000000-0000-4000-8000-000000000${suffix}`;
+        const stepId = `80000000-0000-4000-8000-000000000${suffix}`;
+        await workerExecutor.query(
+          "insert into public.tasks (id, owner_id, team_id, goal) values ($1, $2, $3, $4)",
+          [taskId, OWNER_ID, TEAM_ID, `${control} at ${boundary}`],
+        );
+        await workerExecutor.query(
+          `insert into public.runs (
+             id, owner_id, task_id, config_snapshot, plan, status, version,
+             input_token_budget, memory_budget_percent
+           ) values ($1, $2, $3, $4::jsonb, '{"steps":[]}'::jsonb, 'running', 4, $5, $6)`,
+          [runId, OWNER_ID, taskId, snapshot(), 2_000, 15],
+        );
+        await workerExecutor.query(
+          `insert into public.queue_items (
+             id, owner_id, run_id, status, lease_owner, lease_token,
+             execution_id, lease_expires_at, idempotency_key
+           ) values ($1, $2, $3, 'leased', 'boundary-worker', $4, $5,
+             now() + interval '5 minutes', $6)`,
+          [
+            queueId,
+            OWNER_ID,
+            runId,
+            leaseToken,
+            `a0000000-0000-4000-8000-000000000${suffix}`,
+            `run:${runId}:boundary`,
+          ],
+        );
+        if (boundary === "step") {
+          await workerExecutor.query(
+            `insert into public.run_steps (
+               id, owner_id, run_id, assignee_agent_id, position, kind,
+               objective, completion_criteria, plan_step_key
+             ) values ($1, $2, $3, $4, 0, 'execution', 'Research', 'Return evidence', 'research')`,
+            [stepId, OWNER_ID, runId, AGENT_ID],
+          );
+        }
+        await controlExecutor.query(
+          `update public.runs
+           set status = $2, version = version + 1, updated_at = now()
+           where id = $1`,
+          [runId, `${control}_requested`],
+        );
+
+        const store = new SupabaseExecutionStore(workerExecutor);
+        const fence = { queueItemId: queueId, leaseToken };
+        const message = {
+          messageKey: `boundary:${boundary}`,
+          stepId: boundary === "step" ? stepId : null,
+          senderKind: "agent" as const,
+          senderAgentId: AGENT_ID,
+          recipientAgentIds: [],
+          messageType: "result" as const,
+          content: "Boundary output",
+          summary: "Boundary summary",
+          metadata: {},
+        };
+        const mutation =
+          boundary === "append"
+            ? store.appendMessage(fence, runId, message)
+            : store.completeStepWithMessage(
+                fence,
+                runId,
+                stepId,
+                message.content,
+                message,
+              );
+        await expect(mutation).rejects.toBeInstanceOf(RunVersionConflictError);
+        await expect(
+          store.settleRequestedControl(fence),
+        ).resolves.toMatchObject({
+          state: { status: control === "pause" ? "paused" : "cancelled" },
+        });
+        await expect(
+          workerExecutor.query<{ status: string }>(
+            "select status from public.queue_items where id = $1",
+            [queueId],
+          ),
+        ).resolves.toMatchObject([{ status: "completed" }]);
+        if (boundary === "step") {
+          await expect(
+            workerExecutor.query<{ status: string; output: string | null }>(
+              "select status, output from public.run_steps where id = $1",
+              [stepId],
+            ),
+          ).resolves.toMatchObject([{ status: "pending", output: null }]);
+        }
+      },
+    );
     it("settles a real cancelled database query without leaking its pool", async () => {
       const cancellationExecutor = createPostgresExecutor(DATABASE_URL!, 1);
       const controller = new AbortController();

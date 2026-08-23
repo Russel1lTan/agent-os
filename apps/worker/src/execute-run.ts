@@ -534,7 +534,7 @@ function reviewFromMessage(
       });
 }
 
-export async function executeClaimedRun(
+async function executeClaimedRunUnchecked(
   dependencies: ExecuteRunDependencies,
   queueItem: QueueItem,
   signal?: AbortSignal,
@@ -735,12 +735,53 @@ export async function executeClaimedRun(
   const acceptedSummaries = new Map<string, string>();
   for (const step of recoveryState.steps) {
     if (!completedOutputs.has(step.id)) continue;
-    if (step.summary === null || step.summary.trim().length === 0) {
-      throw new Error(
-        `Completed step ${step.id} is missing its durable accepted summary`,
-      );
+    const output = completedOutputs.get(step.id);
+    if (output === undefined || output.trim().length === 0) {
+      throw new Error(`Completed step ${step.id} is missing durable output`);
     }
-    acceptedSummaries.set(step.id, step.summary);
+    const acceptedMessage = recoveryState.messages.find(
+      (message) =>
+        message.stepId === step.durableId &&
+        (message.messageType === "result" ||
+          message.messageType === "revision") &&
+        message.content === output,
+    );
+    const legacyKey = `step:${step.id}:legacy-result`;
+    let legacyMessage = durableMessages.get(legacyKey);
+    const acceptedSummary =
+      step.summary?.trim() ||
+      acceptedMessage?.summary.trim() ||
+      messageSummary(output);
+    let legacyCompatibility =
+      legacyMessage?.metadata.legacyCompatibility === true ||
+      acceptedMessage === undefined;
+    if (acceptedMessage === undefined && legacyMessage === undefined) {
+      const planStep = plan.steps.find(({ id }) => id === step.id);
+      if (planStep === undefined) {
+        throw new Error(`Completed step ${step.id} is not in the durable plan`);
+      }
+      legacyMessage = {
+        messageKey: legacyKey,
+        stepId: step.durableId,
+        senderKind: "agent",
+        senderAgentId: planStep.agentId,
+        recipientAgentIds: [coordinator.id],
+        messageType: "result",
+        content: acceptedSummary,
+        summary: acceptedSummary,
+        metadata: {
+          legacyCompatibility: true,
+          outputTruncated: output.trim() !== acceptedSummary,
+        },
+      };
+      await store.appendMessage(fence, run.id, legacyMessage);
+      durableMessages.set(legacyKey, legacyMessage);
+      legacyCompatibility = true;
+    }
+    acceptedSummaries.set(step.id, acceptedSummary);
+    if (legacyCompatibility) {
+      completedOutputs.set(step.id, acceptedSummary);
+    }
   }
   if (run.state.status === "running") {
     for (const step of plan.steps) {
@@ -1052,4 +1093,23 @@ export async function executeClaimedRun(
     throw error;
   }
   await store.completeQueueItem(fence, queueItem.idempotencyKey);
+}
+
+export async function executeClaimedRun(
+  dependencies: ExecuteRunDependencies,
+  queueItem: QueueItem,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    await executeClaimedRunUnchecked(dependencies, queueItem, signal);
+  } catch (error) {
+    if (error instanceof RunVersionConflictError) {
+      const control = await dependencies.store.settleRequestedControl({
+        queueItemId: queueItem.id,
+        leaseToken: queueItem.leaseToken,
+      });
+      if (control !== null) return;
+    }
+    throw error;
+  }
 }

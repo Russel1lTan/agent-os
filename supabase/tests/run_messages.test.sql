@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, private, extensions;
 
-select plan(47);
+select plan(50);
 
 insert into auth.users (id, email)
 values
@@ -99,8 +99,21 @@ values (
   'execution',
   'Verify primary evidence',
   'Accept the durable result',
-  'verification'
+  'verification'), (
+  '50000000-0000-4000-8000-000000000122',
+  '10000000-0000-4000-8000-000000000120',
+  '60000000-0000-4000-8000-000000000120',
+  '20000000-0000-4000-8000-000000000120',
+  2,
+  'execution',
+  'Recover a legacy result',
+  'Use only its bounded summary',
+  'legacy'
 );
+
+update public.run_steps
+set status = 'completed', output = repeat('legacy-output-', 300)
+where id = '50000000-0000-4000-8000-000000000122';
 
 insert into public.queue_items (
   id, owner_id, run_id, status, lease_owner, lease_token, execution_id,
@@ -301,6 +314,54 @@ select ok(
       and message ->> 'summary' = 'Verified evidence summary.'
   ),
   'recovery returns durable collaboration messages for phase replay'
+);select is(
+  private.load_execution_recovery(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120'
+  ) #>> '{steps,2,summary}',
+  left(repeat('legacy-output-', 300), 1999) || '…',
+  'recovery bounds the summary for legacy completed output without a message'
+);
+
+select lives_ok(
+  $$select private.append_execution_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    jsonb_build_object(
+      'messageKey', 'content:boundary',
+      'stepId', null,
+      'senderKind', 'system',
+      'senderAgentId', null,
+      'recipientAgentIds', jsonb_build_array(),
+      'messageType', 'handoff',
+      'content', repeat('x', 100000),
+      'summary', 'Maximum content accepted.',
+      'metadata', jsonb_build_object()
+    )
+  )$$,
+  'the persistence contract accepts exactly 100000 message characters'
+);
+select throws_ok(
+  $$select private.append_execution_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    jsonb_build_object(
+      'messageKey', 'content:overflow',
+      'stepId', null,
+      'senderKind', 'system',
+      'senderAgentId', null,
+      'recipientAgentIds', jsonb_build_array(),
+      'messageType', 'handoff',
+      'content', repeat('x', 100001),
+      'summary', 'Overflow rejected.',
+      'metadata', jsonb_build_object()
+    )
+  )$$,
+  '23514',
+  null,
+  'the persistence contract rejects 100001 message characters'
 );
 
 update public.runs set status = 'pause_requested'
@@ -312,9 +373,9 @@ select throws_ok(
     '60000000-0000-4000-8000-000000000120',
     '{"messageKey":"pause:append","stepId":null,"senderKind":"system","senderAgentId":null,"recipientAgentIds":[],"messageType":"handoff","content":"This must not append while paused.","summary":"Paused.","metadata":{}}'::jsonb
   )$$,
-  '55000',
-  'execution run is not active',
-  'a pause request fences collaboration appends'
+  '40001',
+  'run version mismatch',
+  'a pause request surfaces as an append control race'
 );
 select throws_ok(
   $$select private.complete_execution_step_with_message(
@@ -325,9 +386,9 @@ select throws_ok(
     'Paused overwrite.',
     '{"messageKey":"pause:step","stepId":"50000000-0000-4000-8000-000000000120","senderKind":"agent","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"result","content":"Paused overwrite.","summary":"Paused.","metadata":{}}'::jsonb
   )$$,
-  '55000',
-  'execution run is not active',
-  'a pause request fences collaboration step completion'
+  '40001',
+  'run version mismatch',
+  'a pause request surfaces as a step-completion control race'
 );
 select is(
   (select output from public.run_steps where id = '50000000-0000-4000-8000-000000000120'),
@@ -475,7 +536,7 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000120', true);
 select is(
   (select count(*)::integer from public.run_messages),
-  4,
+  5,
   'the owner can read their Run messages'
 );
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000121', true);

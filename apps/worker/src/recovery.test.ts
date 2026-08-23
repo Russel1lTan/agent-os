@@ -9,6 +9,7 @@ import {
   type SqlExecutor,
 } from "@agent-os/persistence";
 
+import { TransientPersistenceError } from "./persistence-error.js";
 import { recoverExecutionState, runRecoveryIteration } from "./recovery.js";
 import { describeTerminalError, redactSecrets } from "./redact.js";
 import { SupabaseExecutionStore } from "./supabase-execution-store.js";
@@ -32,6 +33,7 @@ class ReclaimingQueue implements QueueRepository {
   claims = 0;
   completed: string[] = [];
   deadItems: string[] = [];
+  rescheduled: Array<{ id: string; token: string; availableAt: string }> = [];
   renewals: Array<{ id: string; token: string; seconds: number }> = [];
 
   constructor(
@@ -66,7 +68,13 @@ class ReclaimingQueue implements QueueRepository {
     this.completed.push(queueItemId);
   }
 
-  async reschedule(): Promise<void> {}
+  async reschedule(
+    queueItemId: string,
+    leaseToken: string,
+    availableAt: string,
+  ): Promise<void> {
+    this.rescheduled.push({ id: queueItemId, token: leaseToken, availableAt });
+  }
   async dead(queueItemId: string): Promise<void> {
     this.deadItems.push(queueItemId);
   }
@@ -143,6 +151,33 @@ describe("recovery", () => {
       queueItemId: QUEUE_ITEM.id,
     });
     expect(exhausted).toEqual([]);
+    expect(queue.deadItems).toEqual([]);
+  });
+
+  it("reschedules a transient collaboration persistence failure", async () => {
+    const queue = new ReclaimingQueue();
+    const result = await runRecoveryIteration({
+      queue,
+      workerId: "worker-recovery",
+      now: () => new Date("2026-08-17T01:00:00.000Z"),
+      retryDelayMs: 30_000,
+      execute: async () => {
+        throw new TransientPersistenceError();
+      },
+      onExhausted: async () => "dead",
+    });
+
+    expect(result).toEqual({
+      status: "rescheduled",
+      queueItemId: QUEUE_ITEM.id,
+    });
+    expect(queue.rescheduled).toEqual([
+      {
+        id: QUEUE_ITEM.id,
+        token: QUEUE_ITEM.leaseToken,
+        availableAt: "2026-08-17T01:00:30.000Z",
+      },
+    ]);
     expect(queue.deadItems).toEqual([]);
   });
 

@@ -1,12 +1,16 @@
 import { z } from "zod";
 
+export const MAX_COLLABORATION_MESSAGE_CONTENT_LENGTH = 100_000;
+export const MAX_COLLABORATION_SUMMARY_LENGTH = 2_000;
+export const MAX_MODEL_OUTPUT_TOKENS = 25_000;
+
 export const IdSchema = z.string().uuid();
 
 export const ModelConfigSchema = z.object({
   provider: z.literal("openai"),
   model: z.string().trim().min(1),
   temperature: z.number().min(0).max(2),
-  maxOutputTokens: z.number().int().positive(),
+  maxOutputTokens: z.number().int().positive().max(MAX_MODEL_OUTPUT_TOKENS),
 });
 
 export const MemoryScopeSchema = z.enum(["global", "agent", "team"]);

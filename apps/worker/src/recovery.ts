@@ -7,6 +7,7 @@ import { RuntimeError } from "@agent-os/model-runtime";
 
 import { describeTerminalError, type TerminalError } from "./redact.js";
 import type { ExhaustedDisposition } from "./exhaustion.js";
+import { TransientPersistenceError } from "./persistence-error.js";
 
 export type WorkerIterationResult =
   | { status: "idle" }
@@ -63,11 +64,18 @@ function safetyDeadlineMs(remainingMs: number): number {
   return Math.max(0, remainingMs - marginMs);
 }
 
+function retryableWorkerError(error: Error): boolean {
+  return (
+    (error instanceof RuntimeError && error.retryable) ||
+    error instanceof TransientPersistenceError
+  );
+}
+
 function safeWorkerError(error: Error): SafeWorkerError {
   const terminal = describeTerminalError(error);
   return Object.assign(new Error(terminal.diagnostic), terminal, {
     name: "SafeWorkerError",
-    retryable: error instanceof RuntimeError && error.retryable,
+    retryable: retryableWorkerError(error),
   });
 }
 
@@ -215,11 +223,7 @@ export async function runRecoveryIteration(
     }
 
     const error = caught instanceof Error ? caught : new Error(String(caught));
-    if (
-      error instanceof RuntimeError &&
-      error.retryable &&
-      item.attemptCount < maxAttempts
-    ) {
+    if (retryableWorkerError(error) && item.attemptCount < maxAttempts) {
       await queue.reschedule(
         item.id,
         item.leaseToken,

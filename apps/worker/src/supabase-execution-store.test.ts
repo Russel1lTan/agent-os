@@ -7,6 +7,7 @@ import {
   type SqlExecutor,
 } from "@agent-os/persistence";
 
+import { TransientPersistenceError } from "./persistence-error.js";
 import { SupabaseExecutionStore } from "./supabase-execution-store.js";
 
 const RUN_ID = "60000000-0000-4000-8000-000000000001";
@@ -373,5 +374,75 @@ describe("SupabaseExecutionStore", () => {
         "plan_ready",
       ),
     ).rejects.toBeInstanceOf(RunVersionConflictError);
+  });
+
+  it.each(["append", "step"] as const)(
+    "translates a %s control race into a typed run-version conflict",
+    async (operation) => {
+      const databaseError = Object.assign(new Error("run version mismatch"), {
+        code: "40001",
+      });
+      const store = new SupabaseExecutionStore(
+        new ScriptedExecutor([databaseError]),
+      );
+      const pending =
+        operation === "append"
+          ? store.appendMessage(FENCE, RUN_ID, MESSAGE)
+          : store.completeStepWithMessage(
+              FENCE,
+              RUN_ID,
+              STEP_ID,
+              MESSAGE.content,
+              MESSAGE,
+            );
+
+      await expect(pending).rejects.toBeInstanceOf(RunVersionConflictError);
+    },
+  );
+
+  it.each([
+    [
+      "append",
+      Object.assign(new Error("connection closed"), { code: "ECONNRESET" }),
+    ],
+    [
+      "step",
+      Object.assign(new Error("serialization failure"), { code: "40001" }),
+    ],
+  ] as const)(
+    "classifies transient database failure during %s as retryable",
+    async (operation, databaseError) => {
+      const store = new SupabaseExecutionStore(
+        new ScriptedExecutor([databaseError]),
+      );
+      const pending =
+        operation === "append"
+          ? store.appendMessage(FENCE, RUN_ID, MESSAGE)
+          : store.completeStepWithMessage(
+              FENCE,
+              RUN_ID,
+              STEP_ID,
+              MESSAGE.content,
+              MESSAGE,
+            );
+
+      await expect(pending).rejects.toBeInstanceOf(TransientPersistenceError);
+    },
+  );
+
+  it("does not classify deterministic message validation as retryable", async () => {
+    const validationError = Object.assign(
+      new Error("check constraint failed"),
+      {
+        code: "23514",
+      },
+    );
+    const store = new SupabaseExecutionStore(
+      new ScriptedExecutor([validationError]),
+    );
+
+    await expect(store.appendMessage(FENCE, RUN_ID, MESSAGE)).rejects.toBe(
+      validationError,
+    );
   });
 });

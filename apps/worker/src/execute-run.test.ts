@@ -1485,4 +1485,185 @@ describe("executeClaimedRun", () => {
     expect(store.outputs.size).toBe(0);
     expect(runtime.requestCount).toBe(1);
   });
+  it("settles a pause that races the planning collaboration append", async () => {
+    class AppendRaceStore extends InMemoryRunStore {
+      override async appendMessage(
+        fence: { queueItemId: string; leaseToken: string },
+        runId: string,
+        message: ExecutionMessage,
+      ): Promise<void> {
+        if (message.messageKey === "planning") {
+          this.run.state = transitionRun(this.run.state, {
+            type: "REQUEST_PAUSE",
+          });
+          throw new RunVersionConflictError();
+        }
+        await super.appendMessage(fence, runId, message);
+      }
+    }
+    const runtime = new FakeRuntime([
+      {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research",
+            completionCriteria: "Return evidence",
+            dependsOn: [],
+          },
+        ],
+      },
+    ]);
+    const record = executionRecord();
+    const store = new AppendRaceStore(record);
+    const queueItem = {
+      id: "70000000-0000-4000-8000-000000000096",
+      ownerId: OWNER_ID,
+      runId: RUN_ID,
+      stepId: null,
+      idempotencyKey: `run:${RUN_ID}:append-race`,
+      attemptCount: 1,
+      leaseOwner: "worker-a",
+      leaseToken: "90000000-0000-4000-8000-000000000096",
+      executionId: "a0000000-0000-4000-8000-000000000096",
+      leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+      leaseRemainingMs: 60_000,
+      payload: {},
+    } satisfies QueueItem;
+
+    await expect(
+      executeClaimedRun(
+        { runtime, store, memory: emptyMemory, audits: emptyAudits },
+        queueItem,
+      ),
+    ).resolves.toBeUndefined();
+    expect(record.state.status).toBe("paused");
+    expect(store.settledQueueItems).toEqual(new Set([queueItem.id]));
+  });
+
+  it("settles a cancel that races atomic step completion", async () => {
+    class StepRaceStore extends InMemoryRunStore {
+      override async completeStepWithMessage(): Promise<void> {
+        this.run.state = transitionRun(this.run.state, {
+          type: "REQUEST_CANCEL",
+        });
+        throw new RunVersionConflictError();
+      }
+    }
+    const runtime = new FakeRuntime([
+      { output: "Evidence", summary: "Evidence summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
+    ]);
+    const record = executionRecord();
+    record.state = { status: "running", version: 4 };
+    const store = new StepRaceStore(record);
+    store.recoveryState = {
+      plan: {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research",
+            completionCriteria: "Return evidence",
+            dependsOn: [],
+          },
+        ],
+      },
+      steps: [{ id: "research", status: "pending", output: null }],
+    };
+    const queueItem = {
+      id: "70000000-0000-4000-8000-000000000095",
+      ownerId: OWNER_ID,
+      runId: RUN_ID,
+      stepId: null,
+      idempotencyKey: `run:${RUN_ID}:step-race`,
+      attemptCount: 1,
+      leaseOwner: "worker-a",
+      leaseToken: "90000000-0000-4000-8000-000000000095",
+      executionId: "a0000000-0000-4000-8000-000000000095",
+      leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+      leaseRemainingMs: 60_000,
+      payload: {},
+    } satisfies QueueItem;
+
+    await expect(
+      executeClaimedRun(
+        { runtime, store, memory: emptyMemory, audits: emptyAudits },
+        queueItem,
+      ),
+    ).resolves.toBeUndefined();
+    expect(record.state.status).toBe("cancelled");
+    expect(store.settledQueueItems).toEqual(new Set([queueItem.id]));
+  });
+
+  it.each(["running", "synthesizing"] as const)(
+    "recovers legacy completed output without a message while $phase",
+    async (phase) => {
+      const legacyOutput = `LEGACY-FULL-${"x".repeat(5_000)}`;
+      const runtime = new RecordingFakeRuntime([
+        { output: "Final answer", summary: "Final summary" },
+      ]);
+      const record = executionRecord();
+      record.state = {
+        status: phase,
+        version: phase === "running" ? 4 : 5,
+      };
+      const store = new InMemoryRunStore(record);
+      store.recoveryState = {
+        plan: {
+          steps: [
+            {
+              id: "research",
+              agentId: RESEARCHER_ID,
+              objective: "Research",
+              completionCriteria: "Return evidence",
+              dependsOn: [],
+            },
+          ],
+        },
+        steps: [
+          {
+            id: "research",
+            status: "completed",
+            output: legacyOutput,
+            summary:
+              phase === "synthesizing"
+                ? `${legacyOutput.slice(0, 1_999)}…`
+                : null,
+          },
+        ],
+        messages: [],
+      };
+
+      await executeClaimedRun(
+        { runtime, store, memory: emptyMemory, audits: emptyAudits },
+        {
+          id: `70000000-0000-4000-8000-00000000009${phase === "running" ? "3" : "4"}`,
+          ownerId: OWNER_ID,
+          runId: RUN_ID,
+          stepId: null,
+          idempotencyKey: `run:${RUN_ID}:legacy-${phase}`,
+          attemptCount: 2,
+          leaseOwner: "worker-recovery",
+          leaseToken: `90000000-0000-4000-8000-00000000009${phase === "running" ? "3" : "4"}`,
+          executionId: `a0000000-0000-4000-8000-00000000009${phase === "running" ? "3" : "4"}`,
+          leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+          leaseRemainingMs: 60_000,
+          payload: {},
+        },
+      );
+
+      const compatibilityMessage = store.messages.find(
+        ({ messageKey }) => messageKey === "step:research:legacy-result",
+      );
+      expect(compatibilityMessage?.metadata).toMatchObject({
+        legacyCompatibility: true,
+      });
+      expect(compatibilityMessage!.content.length).toBeLessThanOrEqual(2_000);
+      expect(runtime.requests[0]!.messages.at(-1)!.content).not.toContain(
+        legacyOutput,
+      );
+      expect(record.state.status).toBe("completed");
+    },
+  );
 });

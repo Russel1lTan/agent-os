@@ -17,6 +17,7 @@ import type {
   RunExecutionRecord,
   RunFailureDetails,
 } from "./execute-run.js";
+import { translateTransientPersistenceError } from "./persistence-error.js";
 
 type ExecutionRunRow = {
   id: string;
@@ -70,7 +71,15 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     try {
       return await this.executor.query<T>(text, parameters);
     } catch (error) {
-      translateQueueLeaseError(error);
+      try {
+        translateQueueLeaseError(error);
+      } catch (leaseError) {
+        try {
+          translateRunVersionError(leaseError);
+        } catch (versionError) {
+          translateTransientPersistenceError(versionError);
+        }
+      }
     }
   }
 
