@@ -46,6 +46,26 @@ export type RunFailureDetails = Readonly<{
   diagnostic: string;
 }>;
 
+export type ExecutionMessage = Readonly<{
+  messageKey: string;
+  stepId: string | null;
+  senderKind: "coordinator" | "agent" | "system";
+  senderAgentId: string | null;
+  recipientAgentIds: string[];
+  messageType:
+    | "planning"
+    | "delegation"
+    | "result"
+    | "review"
+    | "revision"
+    | "handoff"
+    | "synthesis"
+    | "final";
+  content: string;
+  summary: string;
+  metadata: Record<string, unknown>;
+}>;
+
 export interface ExecuteRunStore {
   findRun(runId: string): Promise<RunExecutionRecord | null>;
   isIdempotencyComplete(key: string): Promise<boolean>;
@@ -62,6 +82,24 @@ export interface ExecuteRunStore {
     failure?: RunFailureDetails,
   ): Promise<RunState>;
   savePlan(fence: ExecutionFence, runId: string, plan: unknown): Promise<void>;
+  appendMessage(
+    fence: ExecutionFence,
+    runId: string,
+    message: ExecutionMessage,
+  ): Promise<void>;
+  completeStepWithMessage(
+    fence: ExecutionFence,
+    runId: string,
+    stepId: string,
+    output: string,
+    message: ExecutionMessage,
+  ): Promise<void>;
+  completeRunWithMessage(
+    fence: ExecutionFence,
+    runId: string,
+    output: string,
+    message: ExecutionMessage,
+  ): Promise<void>;
   startStep(
     fence: ExecutionFence,
     runId: string,

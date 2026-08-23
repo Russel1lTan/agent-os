@@ -13,6 +13,7 @@ import {
 
 import type {
   ExecuteRunStore,
+  ExecutionMessage,
   RunExecutionRecord,
   RunFailureDetails,
 } from "./execute-run.js";
@@ -160,6 +161,48 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     await this.fencedQuery(
       "select private.save_execution_plan($1, $2, $3::jsonb)",
       [...fenceParameters(fence), plan],
+    );
+  }
+
+  async appendMessage(
+    fence: ExecutionFence,
+    runId: string,
+    message: ExecutionMessage,
+  ): Promise<void> {
+    await this.fencedQuery(
+      "select private.append_execution_message($1, $2, $3, $4::text::jsonb)",
+      [...fenceParameters(fence), runId, JSON.stringify(message)],
+    );
+  }
+
+  async completeStepWithMessage(
+    fence: ExecutionFence,
+    runId: string,
+    stepId: string,
+    output: string,
+    message: ExecutionMessage,
+  ): Promise<void> {
+    await this.fencedQuery(
+      "select private.complete_execution_step_with_message($1, $2, $3, $4, $5, $6::text::jsonb)",
+      [
+        ...fenceParameters(fence),
+        runId,
+        stepId,
+        output,
+        JSON.stringify(message),
+      ],
+    );
+  }
+
+  async completeRunWithMessage(
+    fence: ExecutionFence,
+    runId: string,
+    output: string,
+    message: ExecutionMessage,
+  ): Promise<void> {
+    await this.fencedQuery(
+      "select private.complete_execution_run_with_message($1, $2, $3, $4, $5::text::jsonb)",
+      [...fenceParameters(fence), runId, output, JSON.stringify(message)],
     );
   }
 

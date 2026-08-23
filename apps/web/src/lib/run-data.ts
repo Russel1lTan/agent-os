@@ -17,6 +17,7 @@ import type {
 import {
   executeClaimedRun,
   type ExecuteRunStore,
+  type ExecutionMessage,
   type RunExecutionRecord,
 } from "../../../worker/src/execute-run";
 
@@ -551,6 +552,12 @@ export async function completeDemoRun(
   const touch = () => {
     run.updatedAt = new Date().toISOString();
   };
+  const messages: ExecutionMessage[] = [];
+  const recordMessage = (message: ExecutionMessage) => {
+    if (!messages.some((item) => item.messageKey === message.messageKey)) {
+      messages.push(message);
+    }
+  };
   const store: ExecuteRunStore = {
     async findRun(id) {
       return id === run.id ? record : null;
@@ -600,6 +607,21 @@ export async function completeDemoRun(
         assigneeName: coordinator.name,
         attemptCount: 0,
       }));
+      touch();
+    },
+    async appendMessage(_fence, _runId, message) {
+      recordMessage(message);
+    },
+    async completeStepWithMessage(_fence, _runId, id, output, message) {
+      run.steps = run.steps.map((step) =>
+        step.id === id ? { ...step, status: "completed", output } : step,
+      );
+      recordMessage(message);
+      touch();
+    },
+    async completeRunWithMessage(_fence, _runId, output, message) {
+      run.finalOutput = output;
+      recordMessage(message);
       touch();
     },
     async startStep(_fence, _runId, id) {

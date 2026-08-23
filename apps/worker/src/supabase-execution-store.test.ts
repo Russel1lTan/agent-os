@@ -14,6 +14,18 @@ const FENCE: ExecutionFence = {
   queueItemId: "70000000-0000-4000-8000-000000000001",
   leaseToken: "90000000-0000-4000-8000-000000000001",
 };
+const STEP_ID = "80000000-0000-4000-8000-000000000001";
+const MESSAGE = {
+  messageKey: "step:research:result:0",
+  stepId: STEP_ID,
+  senderKind: "agent" as const,
+  senderAgentId: "20000000-0000-4000-8000-000000000001",
+  recipientAgentIds: ["20000000-0000-4000-8000-000000000002"],
+  messageType: "result" as const,
+  content: "Evidence with a quote: \"safe\" and apostrophe: 'safe'.",
+  summary: "Concise evidence handoff.",
+  metadata: { source: "worker", attempt: 0 },
+};
 
 class ScriptedExecutor implements SqlExecutor {
   readonly statements: Array<{ text: string; parameters: readonly unknown[] }> =
@@ -37,6 +49,88 @@ class ScriptedExecutor implements SqlExecutor {
 }
 
 describe("SupabaseExecutionStore", () => {
+  it("forwards an execution message through the fenced append RPC as serialized JSON", async () => {
+    const executor = new ScriptedExecutor([[]]);
+    const store = new SupabaseExecutionStore(executor);
+
+    await store.appendMessage(FENCE, RUN_ID, MESSAGE);
+
+    expect(executor.statements).toEqual([
+      {
+        text: "select private.append_execution_message($1, $2, $3, $4::text::jsonb)",
+        parameters: [
+          FENCE.queueItemId,
+          FENCE.leaseToken,
+          RUN_ID,
+          JSON.stringify(MESSAGE),
+        ],
+      },
+    ]);
+  });
+
+  it("completes a step and its execution message atomically through the fenced RPC", async () => {
+    const executor = new ScriptedExecutor([[]]);
+    const store = new SupabaseExecutionStore(executor);
+
+    await store.completeStepWithMessage(
+      FENCE,
+      RUN_ID,
+      STEP_ID,
+      "Evidence",
+      MESSAGE,
+    );
+
+    expect(executor.statements).toEqual([
+      {
+        text: "select private.complete_execution_step_with_message($1, $2, $3, $4, $5, $6::text::jsonb)",
+        parameters: [
+          FENCE.queueItemId,
+          FENCE.leaseToken,
+          RUN_ID,
+          STEP_ID,
+          "Evidence",
+          JSON.stringify(MESSAGE),
+        ],
+      },
+    ]);
+  });
+
+  it("completes a run and its final execution message atomically through the fenced RPC", async () => {
+    const executor = new ScriptedExecutor([[]]);
+    const store = new SupabaseExecutionStore(executor);
+    const finalMessage = {
+      ...MESSAGE,
+      messageKey: "run:final",
+      stepId: null,
+      senderKind: "coordinator" as const,
+      senderAgentId: "20000000-0000-4000-8000-000000000002",
+      recipientAgentIds: [],
+      messageType: "final" as const,
+      content: "Final answer",
+      summary: "Final answer ready.",
+    };
+
+    await store.completeRunWithMessage(
+      FENCE,
+      RUN_ID,
+      "Final answer",
+      finalMessage,
+    );
+
+    expect(executor.statements).toEqual([
+      {
+        text: "select private.complete_execution_run_with_message($1, $2, $3, $4, $5::text::jsonb)",
+        parameters: [
+          FENCE.queueItemId,
+          FENCE.leaseToken,
+          RUN_ID,
+          "Final answer",
+          JSON.stringify(finalMessage),
+        ],
+      },
+    ]);
+  });
+
   it.each([
     {
       rows: [

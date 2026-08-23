@@ -19,6 +19,7 @@ import type { QueueItem } from "@agent-os/persistence";
 import {
   executeClaimedRun,
   type ExecuteRunStore,
+  type ExecutionMessage,
   type RunExecutionRecord,
 } from "./execute-run.js";
 
@@ -161,8 +162,8 @@ class RecordingRuntime implements ModelRuntime {
         },
       ],
     },
-    { output: "Evidence result" },
-    { output: "Final answer" },
+    { output: "Evidence result", summary: "Evidence result summary" },
+    { output: "Final answer", summary: "Final answer summary" },
   ];
 
   async generate<T>(request: GenerateRequest<T>): Promise<GenerateResult<T>> {
@@ -182,6 +183,7 @@ class InMemoryStore implements ExecuteRunStore {
   readonly retrievalLogs: Array<Record<string, unknown>> = [];
   readonly usageRecords: Array<Record<string, unknown>> = [];
   readonly outputs = new Map<string, string>();
+  readonly messages: ExecutionMessage[] = [];
   plan: unknown = null;
   finalOutput: string | null = null;
 
@@ -224,6 +226,37 @@ class InMemoryStore implements ExecuteRunStore {
   }
   async savePlan(_fence: unknown, _runId: string, plan: unknown) {
     this.plan = plan;
+  }
+  private recordMessage(message: ExecutionMessage): void {
+    if (!this.messages.some((item) => item.messageKey === message.messageKey)) {
+      this.messages.push(message);
+    }
+  }
+  async appendMessage(
+    _fence: unknown,
+    _runId: string,
+    message: ExecutionMessage,
+  ) {
+    this.recordMessage(message);
+  }
+  async completeStepWithMessage(
+    fence: unknown,
+    runId: string,
+    stepId: string,
+    output: string,
+    message: ExecutionMessage,
+  ) {
+    await this.completeStep(fence, runId, stepId, output);
+    this.recordMessage(message);
+  }
+  async completeRunWithMessage(
+    fence: unknown,
+    runId: string,
+    output: string,
+    message: ExecutionMessage,
+  ) {
+    await this.saveFinalOutput(fence, runId, output);
+    this.recordMessage(message);
   }
   async startStep() {}
   async completeStep(

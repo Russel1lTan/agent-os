@@ -14,6 +14,7 @@ import { RunVersionConflictError, type QueueItem } from "@agent-os/persistence";
 import {
   executeClaimedRun,
   type ExecuteRunStore,
+  type ExecutionMessage,
   type RunExecutionRecord,
 } from "./execute-run.js";
 
@@ -92,6 +93,7 @@ function executionRecord(): RunExecutionRecord {
 class InMemoryRunStore implements ExecuteRunStore {
   readonly events: string[] = [];
   readonly outputs = new Map<string, string>();
+  readonly messages: ExecutionMessage[] = [];
   readonly completedKeys = new Set<string>();
   readonly settledQueueItems = new Set<string>();
   readonly controlRequests: Array<"pause" | "cancel"> = [];
@@ -140,6 +142,41 @@ class InMemoryRunStore implements ExecuteRunStore {
   ): Promise<void> {
     this.plan = plan;
     this.events.push("plan_created");
+  }
+
+  private recordMessage(message: ExecutionMessage): void {
+    if (!this.messages.some((item) => item.messageKey === message.messageKey)) {
+      this.messages.push(message);
+    }
+  }
+
+  async appendMessage(
+    _fence: { queueItemId: string; leaseToken: string },
+    _runId: string,
+    message: ExecutionMessage,
+  ): Promise<void> {
+    this.recordMessage(message);
+  }
+
+  async completeStepWithMessage(
+    fence: { queueItemId: string; leaseToken: string },
+    runId: string,
+    stepId: string,
+    output: string,
+    message: ExecutionMessage,
+  ): Promise<void> {
+    await this.completeStep(fence, runId, stepId, output);
+    this.recordMessage(message);
+  }
+
+  async completeRunWithMessage(
+    fence: { queueItemId: string; leaseToken: string },
+    runId: string,
+    output: string,
+    message: ExecutionMessage,
+  ): Promise<void> {
+    await this.saveFinalOutput(fence, runId, output);
+    this.recordMessage(message);
   }
 
   async startStep(): Promise<void> {
@@ -363,9 +400,9 @@ describe("executeClaimedRun", () => {
 
   it("updates the durable completed-output map when a partial dependency is rerun", async () => {
     const runtime = new FakeRuntime([
-      { output: "Fresh research" },
-      { output: "Reviewed research" },
-      { output: "Final answer" },
+      { output: "Fresh research", summary: "Fresh research summary" },
+      { output: "Reviewed research", summary: "Reviewed research summary" },
+      { output: "Final answer", summary: "Final answer summary" },
     ]);
     const record = executionRecord();
     record.state = { status: "running", version: 4 };
@@ -446,21 +483,24 @@ describe("executeClaimedRun", () => {
             },
           ],
         },
-        { output: "Evidence" },
-        { output: "Final" },
+        { output: "Evidence", summary: "Evidence summary" },
+        { output: "Final", summary: "Final summary" },
       ],
       expectedRequests: 3,
     },
     {
       phase: "ready" as const,
       version: 2,
-      responses: [{ output: "Evidence" }, { output: "Final" }],
+      responses: [
+        { output: "Evidence", summary: "Evidence summary" },
+        { output: "Final", summary: "Final summary" },
+      ],
       expectedRequests: 2,
     },
     {
       phase: "synthesizing" as const,
       version: 5,
-      responses: [{ output: "Final" }],
+      responses: [{ output: "Final", summary: "Final summary" }],
       expectedRequests: 1,
     },
   ])(
@@ -520,8 +560,8 @@ describe("executeClaimedRun", () => {
 
   it("reuses durable completed steps after an expired lease restarts a running run", async () => {
     const runtime = new FakeRuntime([
-      { output: "Review result" },
-      { output: "Final answer" },
+      { output: "Review result", summary: "Review result summary" },
+      { output: "Final answer", summary: "Final answer summary" },
     ]);
     const record = executionRecord();
     record.state = { status: "running", version: 4 };
@@ -607,9 +647,9 @@ describe("executeClaimedRun", () => {
           },
         ],
       },
-      { output: "Research result" },
-      { output: "Review result" },
-      { output: "Final answer" },
+      { output: "Research result", summary: "Research result summary" },
+      { output: "Review result", summary: "Review result summary" },
+      { output: "Final answer", summary: "Final answer summary" },
     ]);
     const store = new InMemoryRunStore(executionRecord());
     const queueItem: QueueItem = {
