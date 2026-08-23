@@ -3,7 +3,9 @@ import {
   CoordinatorPlanSchema,
   CoordinatorReviewSchema,
   SynthesisResultSchema,
+  collaborationStepKey,
   estimateMemoryTokens,
+  formatCoordinatorPlanningContent,
   selectMemories,
   validateCoordinatorPlan,
   type MemoryScopeRef,
@@ -427,13 +429,7 @@ function planningMessage(
     senderAgentId: coordinatorId,
     recipientAgentIds: collaborationRecipients(run.snapshot, coordinatorId),
     messageType: "planning",
-    content: [
-      `Plan ready with ${plan.steps.length} steps.`,
-      ...plan.steps.map(
-        (step) =>
-          `- ${step.id}: ${step.objective} (criteria: ${step.completionCriteria})`,
-      ),
-    ].join("\n"),
+    content: formatCoordinatorPlanningContent(plan),
     summary: `${plan.steps.length}-step plan ready`,
     metadata: { stepCount: plan.steps.length },
   };
@@ -746,7 +742,7 @@ async function executeClaimedRunUnchecked(
           message.messageType === "revision") &&
         message.content === output,
     );
-    const legacyKey = `step:${step.id}:legacy-result`;
+    const legacyKey = collaborationStepKey(step.id, "legacy-result");
     let legacyMessage = durableMessages.get(legacyKey);
     const acceptedSummary =
       step.summary?.trim() ||
@@ -803,7 +799,7 @@ async function executeClaimedRunUnchecked(
       if (await stopIfRequested(store, run, fence)) return;
       await store.startStep(fence, run.id, step.id, step.agentId);
       await store.appendMessage(fence, run.id, {
-        messageKey: `step:${step.id}:delegation`,
+        messageKey: collaborationStepKey(step.id, "delegation"),
         stepId: persistedStepId,
         senderKind: "coordinator",
         senderAgentId: coordinator.id,
@@ -821,7 +817,7 @@ async function executeClaimedRunUnchecked(
         summary: messageSummary(step.objective),
         metadata: { dependsOn: step.dependsOn },
       });
-      const initialKey = `step:${step.id}:result:0`;
+      const initialKey = collaborationStepKey(step.id, "result:0");
       let initialResult = agentResultFromMessage(
         durableMessages,
         initialKey,
@@ -858,7 +854,7 @@ async function executeClaimedRunUnchecked(
               fence,
               run,
               step.id,
-              `step:${step.id}:execution:0`,
+              collaborationStepKey(step.id, "execution:0"),
               agent.model.model,
               executionContext,
               attempt,
@@ -884,7 +880,7 @@ async function executeClaimedRunUnchecked(
       const initialMessage = initialResult.message;
       if (await stopIfRequested(store, run, fence)) return;
 
-      const reviewKey = `step:${step.id}:review`;
+      const reviewKey = collaborationStepKey(step.id, "review");
       let reviewValue = reviewFromMessage(
         durableMessages,
         reviewKey,
@@ -970,7 +966,7 @@ async function executeClaimedRunUnchecked(
               fence,
               run,
               step.id,
-              `step:${step.id}:execution:1`,
+              collaborationStepKey(step.id, "execution:1"),
               agent.model.model,
               revisionContext,
               attempt,
@@ -979,7 +975,7 @@ async function executeClaimedRunUnchecked(
         assertExecutionActive(signal);
         acceptedResult = revision.value;
         acceptedMessage = {
-          messageKey: `step:${step.id}:result:1`,
+          messageKey: collaborationStepKey(step.id, "result:1"),
           stepId: persistedStepId,
           senderKind: "agent",
           senderAgentId: agent.id,

@@ -3,9 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   AgentStepResultSchema,
   CoordinatorReviewSchema,
+  MAX_COLLABORATION_MESSAGE_CONTENT_LENGTH,
+  MAX_COLLABORATION_MESSAGE_KEY_LENGTH,
+  MAX_COORDINATOR_STEP_ID_LENGTH,
+  MAX_COORDINATOR_STEP_TEXT_LENGTH,
   ModelConfigSchema,
   SynthesisResultSchema,
+  collaborationStepKey,
   createRunSnapshot,
+  formatCoordinatorPlanningContent,
   validateCoordinatorPlan,
   type Agent,
   type Team,
@@ -119,6 +125,110 @@ describe("validateCoordinatorPlan", () => {
       ),
     ).toThrow();
   });
+
+  it("accepts the longest persisted step identifier and rejects the first overflowing identifier", () => {
+    const boundaryId = "s".repeat(MAX_COORDINATOR_STEP_ID_LENGTH);
+    const overflowId = `${boundaryId}s`;
+
+    expect(collaborationStepKey(boundaryId, "legacy-result")).toHaveLength(
+      MAX_COLLABORATION_MESSAGE_KEY_LENGTH,
+    );
+    expect(collaborationStepKey(overflowId, "legacy-result")).toHaveLength(
+      MAX_COLLABORATION_MESSAGE_KEY_LENGTH + 1,
+    );
+    expect(
+      validateCoordinatorPlan({ steps: [step(boundaryId)] }, snapshot).steps[0]
+        ?.id,
+    ).toBe(boundaryId);
+    expect(() =>
+      validateCoordinatorPlan({ steps: [step(overflowId)] }, snapshot),
+    ).toThrow();
+  });
+
+  it("uses the persisted identifier bound for dependencies and caps their count", () => {
+    const boundaryId = "d".repeat(MAX_COORDINATOR_STEP_ID_LENGTH);
+    const priorSteps = [step(boundaryId)];
+
+    expect(
+      validateCoordinatorPlan(
+        {
+          steps: [...priorSteps, step("final", MEMBER_ID, [boundaryId])],
+        },
+        snapshot,
+      ).steps[1]?.dependsOn,
+    ).toEqual([boundaryId]);
+    expect(() =>
+      validateCoordinatorPlan(
+        {
+          steps: [...priorSteps, step("final", MEMBER_ID, [`${boundaryId}d`])],
+        },
+        snapshot,
+      ),
+    ).toThrow();
+
+    const sevenPriorSteps = Array.from({ length: 7 }, (_, index) =>
+      step(`prior-${index}`),
+    );
+    expect(
+      validateCoordinatorPlan(
+        {
+          steps: [
+            ...sevenPriorSteps,
+            step(
+              "final",
+              MEMBER_ID,
+              sevenPriorSteps.map(({ id }) => id),
+            ),
+          ],
+        },
+        snapshot,
+      ).steps[7]?.dependsOn,
+    ).toHaveLength(7);
+    expect(() =>
+      validateCoordinatorPlan(
+        {
+          steps: [
+            ...sevenPriorSteps,
+            step("final", MEMBER_ID, [
+              ...sevenPriorSteps.map(({ id }) => id),
+              sevenPriorSteps[0]!.id,
+            ]),
+          ],
+        },
+        snapshot,
+      ),
+    ).toThrow();
+  });
+
+  it("accepts an exactly message-sized planning transcript and rejects the next character", () => {
+    const planSteps = Array.from({ length: 8 }, (_, index) => ({
+      ...step(`step-${index}`),
+      objective:
+        index < 4 ? "o".repeat(10_000) : index === 4 ? "o".repeat(9_889) : "o",
+      completionCriteria:
+        index < 4 ? "c".repeat(10_000) : index === 4 ? "c".repeat(9_889) : "c",
+    }));
+
+    const boundaryPlan = validateCoordinatorPlan(
+      { steps: planSteps },
+      snapshot,
+    );
+    const overflowPlan = {
+      steps: planSteps.map((planStep, index) =>
+        index === 4
+          ? { ...planStep, objective: `${planStep.objective}o` }
+          : planStep,
+      ),
+    };
+
+    expect(formatCoordinatorPlanningContent(boundaryPlan)).toHaveLength(
+      MAX_COLLABORATION_MESSAGE_CONTENT_LENGTH,
+    );
+    expect(formatCoordinatorPlanningContent(overflowPlan)).toHaveLength(
+      MAX_COLLABORATION_MESSAGE_CONTENT_LENGTH + 1,
+    );
+    expect(() => validateCoordinatorPlan(overflowPlan, snapshot)).toThrow();
+  });
 });
 
 describe("collaboration result contracts", () => {
@@ -180,16 +290,29 @@ describe("collaboration result contracts", () => {
     ).toThrow();
   });
 
-  it("rejects a plan whose bounded fields could overflow a collaboration message", () => {
+  it("accepts exact objective and criteria bounds and rejects the next character", () => {
+    const boundary = "x".repeat(MAX_COORDINATOR_STEP_TEXT_LENGTH);
+    const boundaryStep = {
+      ...step("research"),
+      objective: boundary,
+      completionCriteria: boundary,
+    };
+
+    expect(
+      validateCoordinatorPlan({ steps: [boundaryStep] }, snapshot).steps[0],
+    ).toEqual(boundaryStep);
     expect(() =>
       validateCoordinatorPlan(
         {
-          steps: [
-            {
-              ...step("research"),
-              objective: "x".repeat(10_001),
-            },
-          ],
+          steps: [{ ...boundaryStep, objective: `${boundary}x` }],
+        },
+        snapshot,
+      ),
+    ).toThrow();
+    expect(() =>
+      validateCoordinatorPlan(
+        {
+          steps: [{ ...boundaryStep, completionCriteria: `${boundary}x` }],
         },
         snapshot,
       ),
