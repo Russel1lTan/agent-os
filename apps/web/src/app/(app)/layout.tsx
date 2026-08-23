@@ -10,7 +10,7 @@ import {
 
 const navigation = [
   { href: "/dashboard", label: "Dashboard", icon: DashboardIcon },
-  { href: "/tasks/new", label: "Tasks", icon: TeamsIcon },
+  { href: "/tasks", label: "Tasks", icon: TeamsIcon },
   { href: "/agents", label: "Agents", icon: AgentsIcon },
   { href: "/skills", label: "Skills", icon: SkillsIcon },
   { href: "/teams", label: "Teams", icon: TeamsIcon },

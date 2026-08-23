@@ -1,6 +1,7 @@
 import {
   createRunSnapshot,
   estimateMemoryTokens,
+  IdSchema,
   transitionRun,
   type Agent,
   type MemoryItem,
@@ -48,6 +49,119 @@ export type RunDetail = {
   >;
 };
 
+export type RunHistoryFilters = {
+  status?: RunStatus;
+  teamId?: string;
+};
+
+export type RunHistoryItem = Readonly<{
+  id: string;
+  goal: string;
+  team: Readonly<{ id: string; name: string }>;
+  status: RunStatus;
+  createdAt: string;
+  updatedAt: string;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}>;
+
+const RUN_STATUSES = new Set<RunStatus>([
+  "queued",
+  "planning",
+  "ready",
+  "running",
+  "synthesizing",
+  "pause_requested",
+  "paused",
+  "cancel_requested",
+  "waiting_for_approval",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+
+export function parseRunHistoryFilters(input: {
+  status?: unknown;
+  team?: unknown;
+}): RunHistoryFilters {
+  const status =
+    typeof input.status === "string" &&
+    RUN_STATUSES.has(input.status as RunStatus)
+      ? (input.status as RunStatus)
+      : undefined;
+  const parsedTeamId =
+    typeof input.team === "string" ? IdSchema.safeParse(input.team) : null;
+
+  return {
+    ...(status ? { status } : {}),
+    ...(parsedTeamId?.success ? { teamId: parsedTeamId.data } : {}),
+  };
+}
+
+export function mapRunHistory(
+  rows: Record<string, unknown>[],
+): readonly RunHistoryItem[] {
+  const history = rows.map((row) => {
+    const task = row.tasks as { goal?: string } | { goal?: string }[] | null;
+    const snapshot = row.config_snapshot as {
+      team?: { id?: string; name?: string };
+    } | null;
+    const usage = Array.isArray(row.usage_records) ? row.usage_records : [];
+    const totals = usage.reduce(
+      (total, record) => {
+        const item = record as Record<string, unknown>;
+        return {
+          inputTokens: total.inputTokens + Number(item.input_tokens ?? 0),
+          cachedInputTokens:
+            total.cachedInputTokens + Number(item.cached_input_tokens ?? 0),
+          outputTokens: total.outputTokens + Number(item.output_tokens ?? 0),
+        };
+      },
+      { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+    );
+    const inputTokens = Number.isFinite(totals.inputTokens)
+      ? totals.inputTokens
+      : 0;
+    const cachedInputTokens = Number.isFinite(totals.cachedInputTokens)
+      ? totals.cachedInputTokens
+      : 0;
+    const outputTokens = Number.isFinite(totals.outputTokens)
+      ? totals.outputTokens
+      : 0;
+    const goal = Array.isArray(task)
+      ? String(task[0]?.goal ?? "")
+      : String(task?.goal ?? "");
+    const team = Object.freeze({
+      id: String(snapshot?.team?.id ?? ""),
+      name: String(snapshot?.team?.name ?? "Unknown team"),
+    });
+
+    return Object.freeze({
+      id: String(row.id),
+      goal,
+      team,
+      status: row.status as RunStatus,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+      inputTokens,
+      cachedInputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+    });
+  });
+
+  return Object.freeze(
+    history
+      .toSorted(
+        (left, right) =>
+          new Date(right.createdAt).getTime() -
+          new Date(left.createdAt).getTime(),
+      )
+      .slice(0, 50),
+  );
+}
 export type DashboardHealth = {
   runtime: "Fake runtime" | "Server runtime";
   runtimeStatus: HealthStatus;
@@ -69,6 +183,7 @@ export type HealthStatus = "healthy" | "degraded" | "unknown";
 type DemoRunDetail = RunDetail & {
   ownerId: string;
   teamId: string;
+  teamName: string;
   updatedAt: string;
   queueStatus: "queued" | "leased" | "completed" | "dead";
 };
@@ -80,6 +195,56 @@ const demoRuns = ((
   }
 )[DEMO_RUNS_KEY] ??= new Map<string, DemoRunDetail>());
 
+export async function loadRunHistory(
+  ownerId: string,
+  filters: RunHistoryFilters = {},
+): Promise<readonly RunHistoryItem[]> {
+  if (isDemoMode()) {
+    return mapRunHistory(
+      [...demoRuns.values()]
+        .filter(
+          (run) =>
+            run.ownerId === ownerId &&
+            (!filters.status || run.status === filters.status) &&
+            (!filters.teamId || run.teamId === filters.teamId),
+        )
+        .map((run) => ({
+          id: run.id,
+          status: run.status,
+          created_at: run.events[0]?.createdAt ?? run.updatedAt,
+          updated_at: run.updatedAt,
+          config_snapshot: {
+            team: { id: run.teamId, name: run.teamName },
+          },
+          tasks: { goal: run.goal },
+          usage_records: run.usage.map((record) => ({
+            input_tokens: record.inputTokens,
+            cached_input_tokens: record.cachedInputTokens,
+            output_tokens: record.outputTokens,
+          })),
+        })),
+    );
+  }
+
+  const client = await createClient();
+  let query = client
+    .from("runs")
+    .select(
+      "id, status, created_at, updated_at, config_snapshot, tasks!inner(goal), usage_records(input_tokens, cached_input_tokens, output_tokens)",
+    )
+    .eq("owner_id", ownerId);
+  if (filters.status) query = query.eq("status", filters.status);
+  if (filters.teamId) {
+    query = query.contains("config_snapshot", {
+      team: { id: filters.teamId },
+    });
+  }
+  const { data, error } = await query
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) throw new Error(error.message);
+  return mapRunHistory((data ?? []) as Record<string, unknown>[]);
+}
 export function mapDetail(
   run: Record<string, unknown>,
   events: Record<string, unknown>[],
@@ -364,6 +529,7 @@ export async function submitTaskRun(
       id,
       ownerId,
       teamId: input.teamId,
+      teamName: "Briefing desk",
       goal: input.goal,
       status: "queued",
       version: 0,

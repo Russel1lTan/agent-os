@@ -21,7 +21,7 @@ export default async function NewTaskPage() {
           </p>
         </div>
         <div className="segmented-links">
-          <Link href="/tasks/new">New task</Link>
+          <Link href="/tasks">Back to tasks</Link>
         </div>
       </header>
       <section className="editor-panel task-editor">
