@@ -1,0 +1,265 @@
+begin;
+
+create extension if not exists pgtap with schema extensions;
+set local search_path = public, private, extensions;
+
+select plan(23);
+
+insert into auth.users (id, email)
+values
+  ('10000000-0000-4000-8000-000000000120', 'message-owner@example.com'),
+  ('10000000-0000-4000-8000-000000000121', 'other-message-owner@example.com');
+
+insert into public.profiles (id, display_name)
+values
+  ('10000000-0000-4000-8000-000000000120', 'Message Owner'),
+  ('10000000-0000-4000-8000-000000000121', 'Other Message Owner');
+
+insert into public.agents (
+  id, owner_id, name, description, system_prompt, model_config, memory_policy
+)
+values (
+  '20000000-0000-4000-8000-000000000120',
+  '10000000-0000-4000-8000-000000000120',
+  'Message Agent',
+  '',
+  'Keep collaboration durable.',
+  '{"provider":"openai","model":"gpt-5","temperature":0.2,"maxOutputTokens":100}',
+  '{"allowedScopes":["global"],"budgetPercent":15}'
+);
+
+set constraints all deferred;
+insert into public.teams (
+  id, owner_id, name, description, instructions, coordinator_agent_id, memory_budget_percent
+)
+values (
+  '30000000-0000-4000-8000-000000000120',
+  '10000000-0000-4000-8000-000000000120',
+  'Message Team',
+  '',
+  'Persist collaboration.',
+  '20000000-0000-4000-8000-000000000120',
+  15
+);
+insert into public.team_members (
+  owner_id, team_id, agent_id, responsibility, position, can_receive_delegation
+)
+values (
+  '10000000-0000-4000-8000-000000000120',
+  '30000000-0000-4000-8000-000000000120',
+  '20000000-0000-4000-8000-000000000120',
+  'Coordinate durable messages',
+  0,
+  true
+);
+set constraints all immediate;
+
+insert into public.tasks (id, owner_id, team_id, goal)
+values (
+  '40000000-0000-4000-8000-000000000120',
+  '10000000-0000-4000-8000-000000000120',
+  '30000000-0000-4000-8000-000000000120',
+  'Persist a fenced collaboration transcript'
+);
+
+insert into public.runs (
+  id, owner_id, task_id, config_snapshot, input_token_budget, memory_budget_percent, status
+)
+values (
+  '60000000-0000-4000-8000-000000000120',
+  '10000000-0000-4000-8000-000000000120',
+  '40000000-0000-4000-8000-000000000120',
+  '{}',
+  1000,
+  15,
+  'running'
+);
+
+insert into public.run_steps (
+  id, owner_id, run_id, assignee_agent_id, position, kind, objective,
+  completion_criteria, plan_step_key
+)
+values (
+  '50000000-0000-4000-8000-000000000120',
+  '10000000-0000-4000-8000-000000000120',
+  '60000000-0000-4000-8000-000000000120',
+  '20000000-0000-4000-8000-000000000120',
+  0,
+  'execution',
+  'Find primary evidence',
+  'Return a concise evidence summary',
+  'research'
+);
+
+insert into public.queue_items (
+  id, owner_id, run_id, status, lease_owner, lease_token, execution_id,
+  lease_expires_at, idempotency_key
+)
+values (
+  '70000000-0000-4000-8000-000000000120',
+  '10000000-0000-4000-8000-000000000120',
+  '60000000-0000-4000-8000-000000000120',
+  'leased',
+  'message-worker',
+  '90000000-0000-4000-8000-000000000120',
+  'a0000000-0000-4000-8000-000000000120',
+  now() + interval '5 minutes',
+  'run:60000000-0000-4000-8000-000000000120:messages'
+);
+
+select has_table('public', 'run_messages', 'run messages are stored durably');
+select has_column('public', 'run_messages', 'sequence', 'messages have a monotonic sequence');
+select has_column('public', 'run_messages', 'message_key', 'messages have stable idempotency keys');
+
+select ok(has_function_privilege(
+  'service_role',
+  'private.append_execution_message(uuid, uuid, uuid, jsonb)',
+  'EXECUTE'
+), 'service_role can append fenced messages');
+select ok(not has_function_privilege(
+  'authenticated',
+  'private.append_execution_message(uuid, uuid, uuid, jsonb)',
+  'EXECUTE'
+), 'authenticated cannot append fenced messages');
+select ok(not has_function_privilege(
+  'anon',
+  'private.append_execution_message(uuid, uuid, uuid, jsonb)',
+  'EXECUTE'
+), 'anon cannot append fenced messages');
+select ok(not has_function_privilege(
+  'public',
+  'private.append_execution_message(uuid, uuid, uuid, jsonb)',
+  'EXECUTE'
+), 'PUBLIC cannot append fenced messages');
+
+select lives_ok(
+  $$select private.append_execution_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '{"messageKey":"plan:summary","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":["20000000-0000-4000-8000-000000000120"],"messageType":"planning","content":"The team will find primary evidence.","summary":"Plan evidence search.","metadata":{}}'::jsonb
+  )$$,
+  'the current lease can append a collaboration message'
+);
+select is(
+  (select count(*)::integer from public.run_messages where run_id = '60000000-0000-4000-8000-000000000120' and message_key = 'plan:summary'),
+  1,
+  'the appended message belongs to the fenced Run'
+);
+
+select lives_ok(
+  $$select private.append_execution_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '{"messageKey":"plan:summary","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"planning","content":"Retry must not duplicate the message.","summary":"Duplicate plan.","metadata":{}}'::jsonb
+  )$$,
+  'repeating a stable message key is idempotent'
+);
+select is(
+  (select count(*)::integer from public.run_messages where run_id = '60000000-0000-4000-8000-000000000120' and message_key = 'plan:summary'),
+  1,
+  'a duplicate message key creates no second message'
+);
+
+select throws_ok(
+  $$update public.run_messages set content = 'changed'$$,
+  '55000',
+  'run messages are append-only',
+  'messages cannot be edited'
+);
+
+select lives_ok(
+  $$select private.complete_execution_step_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '50000000-0000-4000-8000-000000000120',
+    'Primary evidence dated 2026-08-24.',
+    '{"messageKey":"step:research:result:1","stepId":"50000000-0000-4000-8000-000000000120","senderKind":"agent","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"result","content":"Primary evidence dated 2026-08-24.","summary":"Dated primary evidence.","metadata":{"revision":1}}'::jsonb
+  )$$,
+  'step completion commits its accepted result message atomically'
+);
+select is(
+  (select status from public.run_steps where id = '50000000-0000-4000-8000-000000000120'),
+  'completed',
+  'the accepted step is completed'
+);
+select is(
+  (select count(*)::integer from public.run_messages where run_id = '60000000-0000-4000-8000-000000000120' and message_key = 'step:research:result:1'),
+  1,
+  'the completed step has its accepted result message'
+);
+
+select lives_ok(
+  $$select private.complete_execution_run_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    'Final answer cites the primary evidence.',
+    '{"messageKey":"run:final","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"final","content":"Final answer cites the primary evidence.","summary":"Final answer ready.","metadata":{}}'::jsonb
+  )$$,
+  'run completion commits its final message atomically'
+);
+select results_eq(
+  $$select status, final_output from public.runs where id = '60000000-0000-4000-8000-000000000120'$$,
+  $$values ('completed'::text, 'Final answer cites the primary evidence.'::text)$$,
+  'the Run completion persists the final output'
+);
+select is(
+  (select count(*)::integer from public.run_messages where run_id = '60000000-0000-4000-8000-000000000120' and message_key = 'run:final'),
+  1,
+  'the completed Run has its final message'
+);
+
+update public.queue_items
+set lease_expires_at = now() - interval '1 minute'
+where id = '70000000-0000-4000-8000-000000000120';
+select throws_ok(
+  $$select private.append_execution_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '{"messageKey":"stale:message","stepId":null,"senderKind":"system","senderAgentId":null,"recipientAgentIds":[],"messageType":"handoff","content":"This must not persist.","summary":"Stale.","metadata":{}}'::jsonb
+  )$$,
+  '55000',
+  'queue lease lost',
+  'a stale lease cannot append a message'
+);
+select is(
+  (select count(*)::integer from public.run_messages where run_id = '60000000-0000-4000-8000-000000000120' and message_key = 'stale:message'),
+  0,
+  'a stale lease leaves no message behind'
+);
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000120', true);
+select is(
+  (select count(*)::integer from public.run_messages),
+  3,
+  'the owner can read their Run messages'
+);
+select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000121', true);
+select is(
+  (select count(*)::integer from public.run_messages),
+  0,
+  'another owner cannot read the Run messages'
+);
+reset role;
+
+select lives_ok(
+  $$insert into public.usage_records (
+    id, owner_id, run_id, execution_id, request_key, attempt_index, outcome,
+    model, request_class, input_tokens, cached_input_tokens, output_tokens
+  ) values (
+    '80000000-0000-4000-8000-000000000120',
+    '10000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    'a0000000-0000-4000-8000-000000000120',
+    'step:research:review', 0, 'succeeded', 'gpt-5', 'review', 10, 0, 1
+  )$$,
+  'review usage records are accepted'
+);
+
+select * from finish();
+rollback;
