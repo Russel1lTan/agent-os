@@ -923,6 +923,25 @@ export async function completeDemoRun(
   const touch = () => {
     run.updatedAt = new Date().toISOString();
   };
+  const appendCompletionEvent = (
+    eventType: "step_completed" | "run_completed",
+    payload: Record<string, unknown>,
+  ) => {
+    const duplicate = run.events.some(
+      (event) =>
+        event.eventType === eventType &&
+        (eventType === "run_completed" ||
+          event.payload.stepId === payload.stepId),
+    );
+    if (duplicate) return;
+    touch();
+    run.events.push({
+      sequence: (run.events.at(-1)?.sequence ?? 0) + 1,
+      eventType,
+      createdAt: run.updatedAt,
+      payload,
+    });
+  };
   const messages: ExecutionMessage[] =
     mode === "recovery" ? [recoveredOutlineMessage] : [];
   const recordMessage = (message: ExecutionMessage) => {
@@ -1018,7 +1037,7 @@ export async function completeDemoRun(
         step.id === id ? { ...step, status: "completed", output } : step,
       );
       recordMessage(message);
-      touch();
+      appendCompletionEvent("step_completed", { stepId: id });
     },
     async completeRunWithMessage(_fence, _runId, output, message) {
       run.finalOutput = output;
@@ -1026,7 +1045,7 @@ export async function completeDemoRun(
       record.state = transitionRun(record.state, { type: "COMPLETE" });
       run.status = record.state.status;
       run.version = record.state.version;
-      touch();
+      appendCompletionEvent("run_completed", { status: "completed" });
     },
     async startStep(_fence, _runId, id, _agentId) {
       run.steps = run.steps.map((step) =>

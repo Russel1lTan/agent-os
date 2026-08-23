@@ -112,6 +112,37 @@ describe("demo collaboration schema compatibility", () => {
     ).toBe(true);
   });
 
+  it("records each demo completion once in the ordered Timeline", async () => {
+    enableDemo();
+    const runId = await submitTaskRun(ownerId, {
+      teamId,
+      goal: "Record deterministic completion events",
+      inputTokenBudget: 20_000,
+      memoryBudgetPercent: 15,
+    });
+
+    await completeDemoRun(runId);
+    await completeDemoRun(runId);
+    const detail = await loadRunDetail(ownerId, runId);
+
+    expect(detail?.events.map(({ sequence }) => sequence)).toEqual([
+      1, 2, 3, 4, 5, 6, 7,
+    ]);
+    expect(
+      detail?.events.map(({ eventType, payload }) => ({ eventType, payload })),
+    ).toEqual([
+      { eventType: "task_queued", payload: {} },
+      { eventType: "planning_started", payload: {} },
+      { eventType: "plan_ready", payload: {} },
+      { eventType: "run_started", payload: {} },
+      {
+        eventType: "step_completed",
+        payload: { stepId: `${runId}-step` },
+      },
+      { eventType: "synthesis_started", payload: {} },
+      { eventType: "run_completed", payload: { status: "completed" } },
+    ]);
+  });
   it("recovers with a durable outline summary and reviews every remaining step", async () => {
     enableDemo();
     const runId = await submitTaskRun(ownerId, {
