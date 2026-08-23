@@ -111,6 +111,7 @@ function executionRecord(): RunExecutionRecord {
     ownerId: OWNER_ID,
     goal: "Explain the evidence and review it.",
     state: { status: "queued", version: 0 },
+    durablePlan: null,
     inputTokenBudget: 10_000,
     memoryBudgetPercent: 15,
     snapshot: createRunSnapshot({ team, agents, skills: [] }),
@@ -128,6 +129,7 @@ class InMemoryRunStore implements ExecuteRunStore {
   readonly controlRequests: Array<"pause" | "cancel"> = [];
   readonly terminalAcknowledgements: string[] = [];
   controlPollsBeforeRequest = 0;
+  planSaveCount = 0;
   plan: unknown = null;
   finalOutput: string | null = null;
   recoveryState: {
@@ -196,6 +198,7 @@ class InMemoryRunStore implements ExecuteRunStore {
     _runId: string,
     plan: unknown,
   ): Promise<void> {
+    this.planSaveCount += 1;
     this.plan = plan;
     this.events.push("plan_created");
   }
@@ -372,7 +375,279 @@ class RecordingAudits {
   }
 }
 
+class AfterSynthesisControlRuntime extends RecordingFakeRuntime {
+  constructor(
+    responses: unknown[],
+    private readonly requestControl: () => void,
+  ) {
+    super(responses);
+  }
+
+  override async generate<T>(
+    request: GenerateRequest<T>,
+  ): Promise<GenerateResult<T>> {
+    const result = await super.generate(request);
+    if (request.purpose === "synthesis") this.requestControl();
+    return result;
+  }
+}
+
 describe("executeClaimedRun", () => {
+  it("replays a durable planning transaction without replanning or changing stable chat", async () => {
+    const durablePlan = {
+      steps: [
+        {
+          id: "research",
+          agentId: RESEARCHER_ID,
+          objective: "Research persisted evidence",
+          completionCriteria: "Return durable evidence",
+          dependsOn: [],
+        },
+      ],
+    };
+    const planningMessage: ExecutionMessage = {
+      messageKey: "planning",
+      stepId: null,
+      senderKind: "coordinator",
+      senderAgentId: COORDINATOR_ID,
+      recipientAgentIds: [RESEARCHER_ID, EDITOR_ID],
+      messageType: "planning",
+      content: [
+        "Plan ready with 1 steps.",
+        "- research: Research persisted evidence (criteria: Return durable evidence)",
+      ].join("\n"),
+      summary: "1-step plan ready",
+      metadata: { stepCount: 1 },
+    };
+    const runtime = new RecordingFakeRuntime([
+      { output: "Durable evidence", summary: "Durable evidence summary" },
+      { decision: "accept", feedback: "Ready", summary: "Accepted" },
+      { output: "Final answer", summary: "Final summary" },
+    ]);
+    const record = Object.assign(executionRecord(), {
+      durablePlan,
+      state: { status: "planning" as const, version: 1 },
+    });
+    const store = new InMemoryRunStore(record);
+    store.plan = durablePlan;
+    store.messages.push(planningMessage);
+    store.recoveryState = {
+      plan: durablePlan,
+      steps: [
+        {
+          id: "research",
+          durableId: DURABLE_STEP_IDS.research!,
+          status: "pending",
+          output: null,
+          summary: null,
+        },
+      ],
+      messages: [planningMessage],
+    };
+
+    await executeClaimedRun(
+      { runtime, store, memory: emptyMemory, audits: emptyAudits },
+      {
+        id: "70000000-0000-4000-8000-000000000093",
+        ownerId: OWNER_ID,
+        runId: RUN_ID,
+        stepId: null,
+        idempotencyKey: `run:${RUN_ID}:planning-recovery`,
+        attemptCount: 2,
+        leaseOwner: "worker-recovery",
+        leaseToken: "90000000-0000-4000-8000-000000000093",
+        executionId: "a0000000-0000-4000-8000-000000000093",
+        leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        leaseRemainingMs: 60_000,
+        payload: {},
+      },
+    );
+
+    expect(runtime.requests.map(({ purpose }) => purpose)).toEqual([
+      "execution",
+      "review",
+      "synthesis",
+    ]);
+    expect(store.planSaveCount).toBe(0);
+    expect(store.plan).toBe(durablePlan);
+    expect(store.recoveryState.steps[0]?.durableId).toBe(
+      DURABLE_STEP_IDS.research,
+    );
+    expect(
+      store.messages.filter(({ messageKey }) => messageKey === "planning"),
+    ).toEqual([planningMessage]);
+    expect(store.run.state.status).toBe("completed");
+  });
+
+  it.each(["pause", "cancel"] as const)(
+    "settles a %s requested after synthesis generation before final completion",
+    async (action) => {
+      const durablePlan = {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research",
+            completionCriteria: "Return evidence",
+            dependsOn: [],
+          },
+        ],
+      };
+      const record: RunExecutionRecord = {
+        ...executionRecord(),
+        durablePlan,
+        state: { status: "synthesizing" as const, version: 5 },
+      };
+      const store = new InMemoryRunStore(record);
+      store.recoveryState = {
+        plan: durablePlan,
+        steps: [
+          {
+            id: "research",
+            durableId: DURABLE_STEP_IDS.research!,
+            status: "completed",
+            output: "Durable evidence",
+            summary: "Durable evidence summary",
+          },
+        ],
+      };
+      const runtime = new AfterSynthesisControlRuntime(
+        [{ output: "Final answer", summary: "Final summary" }],
+        () => {
+          record.state = {
+            status: action === "pause" ? "pause_requested" : "cancel_requested",
+            version: record.state.version + 1,
+          };
+          store.events.push(
+            action === "pause" ? "pause_requested" : "cancel_requested",
+          );
+        },
+      );
+      const suffix = action === "pause" ? "4" : "5";
+      const queueItem: QueueItem = {
+        id: `70000000-0000-4000-8000-00000000009${suffix}`,
+        ownerId: OWNER_ID,
+        runId: RUN_ID,
+        stepId: null,
+        idempotencyKey: `run:${RUN_ID}:post-synthesis-${action}`,
+        attemptCount: 1,
+        leaseOwner: "worker-race",
+        leaseToken: `90000000-0000-4000-8000-00000000009${suffix}`,
+        executionId: `a0000000-0000-4000-8000-00000000009${suffix}`,
+        leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        leaseRemainingMs: 60_000,
+        payload: {},
+      };
+
+      await expect(
+        executeClaimedRun(
+          { runtime, store, memory: emptyMemory, audits: emptyAudits },
+          queueItem,
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(record.state.status).toBe(
+        action === "pause" ? "paused" : "cancelled",
+      );
+      expect(store.settledQueueItems).toEqual(new Set([queueItem.id]));
+      expect(store.atomicRunMessageKeys).toEqual([]);
+      expect(store.finalOutput).toBeNull();
+      expect(store.completedKeys.size).toBe(0);
+    },
+  );
+
+  it.each(["pause", "cancel"] as const)(
+    "settles a concurrent %s that wins the final completion RPC",
+    async (action) => {
+      class CompletionRacingStore extends InMemoryRunStore {
+        private raced = false;
+
+        override async completeRunWithMessage(
+          fence: { queueItemId: string; leaseToken: string },
+          runId: string,
+          output: string,
+          message: ExecutionMessage,
+        ): Promise<void> {
+          if (!this.raced) {
+            this.raced = true;
+            this.run.state = {
+              status:
+                action === "pause" ? "pause_requested" : "cancel_requested",
+              version: this.run.state.version + 1,
+            };
+            this.events.push(
+              action === "pause" ? "pause_requested" : "cancel_requested",
+            );
+            throw new RunVersionConflictError();
+          }
+          await super.completeRunWithMessage(fence, runId, output, message);
+        }
+      }
+
+      const durablePlan = {
+        steps: [
+          {
+            id: "research",
+            agentId: RESEARCHER_ID,
+            objective: "Research",
+            completionCriteria: "Return evidence",
+            dependsOn: [],
+          },
+        ],
+      };
+      const record = Object.assign(executionRecord(), {
+        durablePlan,
+        state: { status: "synthesizing" as const, version: 5 },
+      });
+      const store = new CompletionRacingStore(record);
+      store.recoveryState = {
+        plan: durablePlan,
+        steps: [
+          {
+            id: "research",
+            durableId: DURABLE_STEP_IDS.research!,
+            status: "completed",
+            output: "Durable evidence",
+            summary: "Durable evidence summary",
+          },
+        ],
+      };
+      const runtime = new RecordingFakeRuntime([
+        { output: "Final answer", summary: "Final summary" },
+      ]);
+      const suffix = action === "pause" ? "6" : "7";
+      const queueItem: QueueItem = {
+        id: `70000000-0000-4000-8000-00000000009${suffix}`,
+        ownerId: OWNER_ID,
+        runId: RUN_ID,
+        stepId: null,
+        idempotencyKey: `run:${RUN_ID}:completion-race-${action}`,
+        attemptCount: 1,
+        leaseOwner: "worker-race",
+        leaseToken: `90000000-0000-4000-8000-00000000009${suffix}`,
+        executionId: `a0000000-0000-4000-8000-00000000009${suffix}`,
+        leaseExpiresAt: "2026-08-17T01:01:00.000Z",
+        leaseRemainingMs: 60_000,
+        payload: {},
+      };
+
+      await expect(
+        executeClaimedRun(
+          { runtime, store, memory: emptyMemory, audits: emptyAudits },
+          queueItem,
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(record.state.status).toBe(
+        action === "pause" ? "paused" : "cancelled",
+      );
+      expect(store.settledQueueItems).toEqual(new Set([queueItem.id]));
+      expect(store.atomicRunMessageKeys).toEqual([]);
+      expect(store.finalOutput).toBeNull();
+      expect(store.completedKeys.size).toBe(0);
+    },
+  );
+
   it("persists collaboration review and one revision with stable summary-only handoffs", async () => {
     const runtime = new RecordingFakeRuntime([
       {

@@ -29,14 +29,17 @@ async function removeFixture(executor: CloseableSqlExecutor): Promise<void> {
     `do $cleanup$
      begin
        execute 'alter table public.run_events disable trigger run_events_append_only';
+       execute 'alter table public.run_messages disable trigger run_messages_append_only';
        delete from public.run_events
        where run_id = '60000000-0000-4000-8000-000000000399';
        delete from public.runs
        where id = '60000000-0000-4000-8000-000000000399';
        delete from public.tasks
        where id = '50000000-0000-4000-8000-000000000399';
+       execute 'alter table public.run_messages enable trigger run_messages_append_only';
        execute 'alter table public.run_events enable trigger run_events_append_only';
      exception when others then
+       execute 'alter table public.run_messages enable trigger run_messages_append_only';
        execute 'alter table public.run_events enable trigger run_events_append_only';
        raise;
      end
@@ -197,7 +200,24 @@ describe.skipIf(DATABASE_URL === undefined)(
               await release;
             }
             return {
-              value: request.schema.parse({ output: `${label} output` }),
+              value: request.schema.parse({
+                output: `${label} output`,
+                summary: `${label} summary`,
+              }),
+              usage: {
+                inputTokens: 0,
+                cachedInputTokens: 0,
+                outputTokens: 0,
+              },
+            };
+          }
+          if (request.purpose === "review") {
+            return {
+              value: request.schema.parse({
+                decision: "accept",
+                feedback: "Ready",
+                summary: "Accepted",
+              }),
               usage: {
                 inputTokens: 0,
                 cachedInputTokens: 0,

@@ -68,6 +68,53 @@ describe("SupabaseExecutionStore", () => {
     ]);
   });
 
+  it("loads the persisted plan with the run so planning recovery can skip the model", async () => {
+    const durablePlan = { steps: [{ id: "research" }] };
+    const executor = new ScriptedExecutor([
+      [
+        {
+          id: RUN_ID,
+          owner_id: "10000000-0000-4000-8000-000000000001",
+          goal: "Recover planning",
+          status: "planning",
+          version: 1,
+          plan: durablePlan,
+          config_snapshot: { schemaVersion: 1 },
+          input_token_budget: 2_000,
+          memory_budget_percent: 15,
+        },
+      ],
+    ]);
+    const store = new SupabaseExecutionStore(executor);
+
+    await expect(store.findRun(RUN_ID)).resolves.toMatchObject({
+      id: RUN_ID,
+      state: { status: "planning", version: 1 },
+      durablePlan,
+    });
+    expect(executor.statements[0]?.text).toContain("run.plan");
+  });
+
+  it("translates a final-completion control race into a typed run-version conflict", async () => {
+    const databaseError = Object.assign(new Error("run version mismatch"), {
+      code: "40001",
+    });
+    const store = new SupabaseExecutionStore(
+      new ScriptedExecutor([databaseError]),
+    );
+
+    await expect(
+      store.completeRunWithMessage(FENCE, RUN_ID, "Final answer", {
+        ...MESSAGE,
+        messageKey: "final",
+        stepId: null,
+        senderKind: "coordinator",
+        messageType: "final",
+        content: "Final answer",
+      }),
+    ).rejects.toBeInstanceOf(RunVersionConflictError);
+  });
+
   it("completes a step and its execution message atomically through the fenced RPC", async () => {
     const executor = new ScriptedExecutor([[]]);
     const store = new SupabaseExecutionStore(executor);

@@ -24,6 +24,7 @@ type ExecutionRunRow = {
   goal: string;
   status: RunState["status"];
   version: number;
+  plan: unknown | null;
   config_snapshot: RunSnapshot;
   input_token_budget: number;
   memory_budget_percent: number;
@@ -81,6 +82,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
          task.goal,
          run.status,
          run.version,
+         run.plan,
          run.config_snapshot,
          run.input_token_budget,
          run.memory_budget_percent
@@ -97,6 +99,7 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
       ownerId: row.owner_id,
       goal: row.goal,
       state: { status: row.status, version: row.version },
+      durablePlan: row.plan,
       inputTokenBudget: row.input_token_budget,
       memoryBudgetPercent: row.memory_budget_percent,
       snapshot: row.config_snapshot,
@@ -207,10 +210,14 @@ export class SupabaseExecutionStore implements ExecuteRunStore {
     output: string,
     message: ExecutionMessage,
   ): Promise<void> {
-    await this.fencedQuery(
-      "select private.complete_execution_run_with_message($1, $2, $3, $4, $5::text::jsonb)",
-      [...fenceParameters(fence), runId, output, JSON.stringify(message)],
-    );
+    try {
+      await this.fencedQuery(
+        "select private.complete_execution_run_with_message($1, $2, $3, $4, $5::text::jsonb)",
+        [...fenceParameters(fence), runId, output, JSON.stringify(message)],
+      );
+    } catch (error) {
+      translateRunVersionError(error);
+    }
   }
 
   async startStep(

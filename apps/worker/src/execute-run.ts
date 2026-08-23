@@ -33,6 +33,7 @@ export type RunExecutionRecord = {
   ownerId: string;
   goal: string;
   state: RunState;
+  durablePlan: unknown | null;
   inputTokenBudget: number;
   memoryBudgetPercent: number;
   snapshot: Readonly<RunSnapshot>;
@@ -414,6 +415,48 @@ function collaborationRecipients(
     .map((member) => member.agentId);
 }
 
+function planningMessage(
+  run: RunExecutionRecord,
+  coordinatorId: string,
+  plan: ReturnType<typeof validateCoordinatorPlan>,
+): ExecutionMessage {
+  return {
+    messageKey: "planning",
+    stepId: null,
+    senderKind: "coordinator",
+    senderAgentId: coordinatorId,
+    recipientAgentIds: collaborationRecipients(run.snapshot, coordinatorId),
+    messageType: "planning",
+    content: [
+      `Plan ready with ${plan.steps.length} steps.`,
+      ...plan.steps.map(
+        (step) =>
+          `- ${step.id}: ${step.objective} (criteria: ${step.completionCriteria})`,
+      ),
+    ].join("\n"),
+    summary: `${plan.steps.length}-step plan ready`,
+    metadata: { stepCount: plan.steps.length },
+  };
+}
+
+function messagesMatch(
+  left: ExecutionMessage,
+  right: ExecutionMessage,
+): boolean {
+  return (
+    left.messageKey === right.messageKey &&
+    left.stepId === right.stepId &&
+    left.senderKind === right.senderKind &&
+    left.senderAgentId === right.senderAgentId &&
+    JSON.stringify(left.recipientAgentIds) ===
+      JSON.stringify(right.recipientAgentIds) &&
+    left.messageType === right.messageType &&
+    left.content === right.content &&
+    left.summary === right.summary &&
+    JSON.stringify(left.metadata) === JSON.stringify(right.metadata)
+  );
+}
+
 function durableStepId(
   durableIds: ReadonlyMap<string, string>,
   planStepKey: string,
@@ -583,58 +626,76 @@ export async function executeClaimedRun(
       )
         return;
     }
-    const planningContext = await buildContext(run, memory, {
-      agentId: coordinator.id,
-      stepId: null,
-      beforeGoal: [
-        `Team: ${JSON.stringify(run.snapshot.team.members)}`,
-        `Team instructions: ${run.snapshot.team.instructions}`,
-      ],
-    });
-    assertExecutionActive(signal);
-    if (await stopIfRequested(store, run, fence)) return;
-    const planResult = await runtime.generate({
-      purpose: "planning",
-      ...runtimeParameters(run.snapshot, coordinator.id),
-      schema: CoordinatorPlanSchema,
-      ...(signal === undefined ? {} : { signal }),
-      messages: [
-        ...instructionStack(run.snapshot, coordinator.id),
-        { role: "user", content: planningContext.content },
-      ],
-      onAttempt: (attempt) =>
-        persistAttempt(
-          audits,
-          fence,
-          run,
-          null,
-          "planning",
-          coordinator.model.model,
-          planningContext,
-          attempt,
-        ),
-    });
-    assertExecutionActive(signal);
-    if (await stopIfRequested(store, run, fence)) return;
-    plan = validateCoordinatorPlan(planResult.value, run.snapshot);
-    await store.savePlan(fence, run.id, plan);
-    await store.appendMessage(fence, run.id, {
-      messageKey: "planning",
-      stepId: null,
-      senderKind: "coordinator",
-      senderAgentId: coordinator.id,
-      recipientAgentIds: collaborationRecipients(run.snapshot, coordinator.id),
-      messageType: "planning",
-      content: [
-        `Plan ready with ${plan.steps.length} steps.`,
-        ...plan.steps.map(
-          (step) =>
-            `- ${step.id}: ${step.objective} (criteria: ${step.completionCriteria})`,
-        ),
-      ].join("\n"),
-      summary: `${plan.steps.length}-step plan ready`,
-      metadata: { stepCount: plan.steps.length },
-    });
+    if (run.durablePlan === null) {
+      const planningContext = await buildContext(run, memory, {
+        agentId: coordinator.id,
+        stepId: null,
+        beforeGoal: [
+          `Team: ${JSON.stringify(run.snapshot.team.members)}`,
+          `Team instructions: ${run.snapshot.team.instructions}`,
+        ],
+      });
+      assertExecutionActive(signal);
+      if (await stopIfRequested(store, run, fence)) return;
+      const planResult = await runtime.generate({
+        purpose: "planning",
+        ...runtimeParameters(run.snapshot, coordinator.id),
+        schema: CoordinatorPlanSchema,
+        ...(signal === undefined ? {} : { signal }),
+        messages: [
+          ...instructionStack(run.snapshot, coordinator.id),
+          { role: "user", content: planningContext.content },
+        ],
+        onAttempt: (attempt) =>
+          persistAttempt(
+            audits,
+            fence,
+            run,
+            null,
+            "planning",
+            coordinator.model.model,
+            planningContext,
+            attempt,
+          ),
+      });
+      assertExecutionActive(signal);
+      if (await stopIfRequested(store, run, fence)) return;
+      plan = validateCoordinatorPlan(planResult.value, run.snapshot);
+      await store.savePlan(fence, run.id, plan);
+      run.durablePlan = plan;
+      await store.appendMessage(
+        fence,
+        run.id,
+        planningMessage(run, coordinator.id, plan),
+      );
+    } else {
+      recoveryState = await store.loadRecoveryState(fence);
+      plan = validateCoordinatorPlan(recoveryState.plan, run.snapshot);
+      const durablePlan = validateCoordinatorPlan(
+        run.durablePlan,
+        run.snapshot,
+      );
+      if (JSON.stringify(plan) !== JSON.stringify(durablePlan)) {
+        throw new Error(`Run ${run.id} durable planning state diverged`);
+      }
+      recovered = recoverExecutionState(plan.steps, recoveryState.steps);
+      const expectedPlanningMessage = planningMessage(
+        run,
+        coordinator.id,
+        plan,
+      );
+      const persistedPlanningMessage = recoveryState.messages.find(
+        ({ messageKey }) => messageKey === "planning",
+      );
+      if (persistedPlanningMessage === undefined) {
+        await store.appendMessage(fence, run.id, expectedPlanningMessage);
+        recoveryState.messages.push(expectedPlanningMessage);
+      } else if (
+        !messagesMatch(persistedPlanningMessage, expectedPlanningMessage)
+      ) {
+        throw new Error(`Run ${run.id} durable planning message diverged`);
+      }
+    }
     assertExecutionActive(signal);
     if (
       await transitionAtSafeBoundary(
@@ -763,6 +824,7 @@ export async function executeClaimedRun(
             ),
         });
         assertExecutionActive(signal);
+        if (await stopIfRequested(store, run, fence)) return;
         const message: ExecutionMessage = {
           messageKey: initialKey,
           stepId: persistedStepId,
@@ -817,6 +879,7 @@ export async function executeClaimedRun(
             ),
         });
         assertExecutionActive(signal);
+        if (await stopIfRequested(store, run, fence)) return;
         const message: ExecutionMessage = {
           messageKey: reviewKey,
           stepId: persistedStepId,
@@ -960,6 +1023,7 @@ export async function executeClaimedRun(
       ),
   });
   assertExecutionActive(signal);
+  if (await stopIfRequested(store, run, fence)) return;
   const finalMessage: ExecutionMessage = {
     messageKey: "final",
     stepId: null,
@@ -971,11 +1035,21 @@ export async function executeClaimedRun(
     summary: messageSummary(synthesis.value.output),
     metadata: {},
   };
-  await store.completeRunWithMessage(
-    fence,
-    run.id,
-    synthesis.value.output,
-    finalMessage,
-  );
+  try {
+    await store.completeRunWithMessage(
+      fence,
+      run.id,
+      synthesis.value.output,
+      finalMessage,
+    );
+  } catch (error) {
+    if (
+      error instanceof RunVersionConflictError &&
+      (await stopIfRequested(store, run, fence))
+    ) {
+      return;
+    }
+    throw error;
+  }
   await store.completeQueueItem(fence, queueItem.idempotencyKey);
 }

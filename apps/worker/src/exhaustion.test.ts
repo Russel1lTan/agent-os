@@ -99,6 +99,7 @@ function runRecord(status: RunState["status"]): RunExecutionRecord {
     ownerId: QUEUE_ITEM.ownerId,
     goal: "Recover terminal work",
     state: { status, version: 4 },
+    durablePlan: null,
     inputTokenBudget: 1_000,
     memoryBudgetPercent: 10,
     snapshot: {} as RunExecutionRecord["snapshot"],

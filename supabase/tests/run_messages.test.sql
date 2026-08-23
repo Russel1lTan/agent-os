@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, private, extensions;
 
-select plan(46);
+select plan(47);
 
 insert into auth.users (id, email)
 values
@@ -335,6 +335,19 @@ select is(
   'a pause request leaves accepted step output unchanged'
 );
 
+select throws_ok(
+  $$select private.complete_execution_run_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    'Paused final output.',
+    '{"messageKey":"run:paused-final","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"final","content":"Paused final output.","summary":"Paused.","metadata":{}}'::jsonb
+  )$$,
+  '40001',
+  'run version mismatch',
+  'a pause request surfaces as a final-completion control race'
+);
+
 update public.runs set status = 'cancel_requested'
 where id = '60000000-0000-4000-8000-000000000120';
 select throws_ok(
@@ -345,9 +358,9 @@ select throws_ok(
     'Cancelled final output.',
     '{"messageKey":"run:cancelled-final","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"final","content":"Cancelled final output.","summary":"Cancelled.","metadata":{}}'::jsonb
   )$$,
-  '55000',
-  'execution run is not active',
-  'a cancel request fences collaboration Run completion'
+  '40001',
+  'run version mismatch',
+  'a cancel request surfaces as a final-completion control race'
 );
 select is(
   (select status from public.runs where id = '60000000-0000-4000-8000-000000000120'),

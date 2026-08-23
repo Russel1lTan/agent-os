@@ -126,6 +126,7 @@ function executionRecord(): RunExecutionRecord {
     ownerId: OWNER_ID,
     goal: "Explain the evidence",
     state: { status: "queued", version: 0 },
+    durablePlan: null,
     inputTokenBudget: 1_000,
     memoryBudgetPercent: 20,
     snapshot: createRunSnapshot({ team, agents, skills }),
