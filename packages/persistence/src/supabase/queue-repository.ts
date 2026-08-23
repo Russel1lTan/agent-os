@@ -113,10 +113,11 @@ select
   )::integer as lease_remaining_ms
 from renewed`,
         [queueItemId, leaseToken, leaseSeconds],
-        { signal },
+        signal === undefined ? {} : { signal },
       );
       const row = rows[0];
-      if (row === undefined) throw new Error("Lease renewal returned no window");
+      if (row === undefined)
+        throw new Error("Lease renewal returned no window");
       return mapLeaseWindow(row);
     } catch (error) {
       translateQueueLeaseError(error);

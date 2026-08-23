@@ -162,27 +162,32 @@ describe("OpenAIRuntime", () => {
     ["gpt-5.3-codex", false],
     ["o4-mini", false],
     ["future-openai-model", false],
-  ] as const)("applies fail-closed temperature capability for %s", async (model, supported) => {
-    const client = new ScriptedClient([
-      response(JSON.stringify({ answer: "Bounded" })),
-    ]);
+  ] as const)(
+    "applies fail-closed temperature capability for %s",
+    async (model, supported) => {
+      const client = new ScriptedClient([
+        response(JSON.stringify({ answer: "Bounded" })),
+      ]);
 
-    await new OpenAIRuntime(client).generate({
-      purpose: "execution",
-      model,
-      temperature: 0.35,
-      maxOutputTokens: 777,
-      messages: [],
-      schema: ResultSchema,
-    });
+      await new OpenAIRuntime(client).generate({
+        purpose: "execution",
+        model,
+        temperature: 0.35,
+        maxOutputTokens: 777,
+        messages: [],
+        schema: ResultSchema,
+      });
 
-    expect(client.requests[0]?.body).toMatchObject({ max_output_tokens: 777 });
-    if (supported) {
-      expect(client.requests[0]?.body).toMatchObject({ temperature: 0.35 });
-    } else {
-      expect(client.requests[0]?.body).not.toHaveProperty("temperature");
-    }
-  });
+      expect(client.requests[0]?.body).toMatchObject({
+        max_output_tokens: 777,
+      });
+      if (supported) {
+        expect(client.requests[0]?.body).toMatchObject({ temperature: 0.35 });
+      } else {
+        expect(client.requests[0]?.body).not.toHaveProperty("temperature");
+      }
+    },
+  );
 
   it.each([
     [{ temperature: -0.1 }, "temperature"],

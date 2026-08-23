@@ -39,7 +39,9 @@ describe("FakeRuntime", () => {
         feedback: z.string(),
         summary: z.string(),
       }),
-      onAttempt: (attempt) => attempts.push(attempt),
+      onAttempt: (attempt) => {
+        attempts.push(attempt);
+      },
     });
 
     expect(attempts).toMatchObject([{ requestClass: "review" }]);

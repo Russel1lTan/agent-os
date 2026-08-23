@@ -1057,7 +1057,7 @@ export async function completeDemoRun(
       run.version = record.state.version;
       appendCompletionEvent("run_completed", { status: "completed" });
     },
-    async startStep(_fence, _runId, id, _agentId) {
+    async startStep(_fence, _runId, id) {
       run.steps = run.steps.map((step) =>
         step.id === id
           ? {

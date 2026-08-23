@@ -15,7 +15,6 @@ function formatRunTime(value: string) {
 }
 
 export function RunHistory({
-  filters,
   items,
 }: {
   filters: RunHistoryFilters;

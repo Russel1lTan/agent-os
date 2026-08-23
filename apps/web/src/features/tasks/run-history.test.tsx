@@ -9,7 +9,6 @@ import {
   loadRunHistory,
   mapRunHistory,
   parseRunHistoryFilters,
-  type RunHistoryItem,
 } from "../../lib/run-data";
 import { RunHistory } from "./run-history";
 

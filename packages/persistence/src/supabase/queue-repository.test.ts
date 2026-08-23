@@ -39,7 +39,11 @@ class ScriptedExecutor implements SqlExecutor {
     parameters: readonly unknown[] = [],
     options?: SqlQueryOptions,
   ): Promise<readonly T[]> {
-    this.statements.push({ text, parameters, options });
+    this.statements.push(
+      options === undefined
+        ? { text, parameters }
+        : { text, parameters, options },
+    );
     const response = this.responses.shift() ?? [];
     if (response instanceof Error) {
       throw response;
