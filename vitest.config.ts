@@ -23,6 +23,21 @@ export default defineConfig({
           name: "core",
           environment: "node",
           include: ["packages/**/*.test.ts", "apps/worker/**/*.test.ts"],
+          exclude: [
+            "packages/**/*.integration.test.ts",
+            "apps/worker/**/*.integration.test.ts",
+          ],
+        },
+      },
+      {
+        test: {
+          name: "database-integration",
+          environment: "node",
+          include: [
+            "packages/**/*.integration.test.ts",
+            "apps/worker/**/*.integration.test.ts",
+          ],
+          fileParallelism: false,
         },
       },
       "apps/web/vitest.config.ts",
