@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, private, extensions;
 
-select plan(23);
+select plan(37);
 
 insert into auth.users (id, email)
 values
@@ -190,6 +190,95 @@ select is(
   1,
   'the completed step has its accepted result message'
 );
+select lives_ok(
+  $$select private.complete_execution_step_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '50000000-0000-4000-8000-000000000120',
+    'Primary evidence dated 2026-08-24.',
+    '{"messageKey":"step:research:result:1","stepId":"50000000-0000-4000-8000-000000000120","senderKind":"agent","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"result","content":"Primary evidence dated 2026-08-24.","summary":"Dated primary evidence.","metadata":{"revision":1}}'::jsonb
+  )$$,
+  'an identical completed-step retry is harmless'
+);
+select is(
+  (select count(*)::integer from public.run_events where run_id = '60000000-0000-4000-8000-000000000120' and step_id = '50000000-0000-4000-8000-000000000120' and event_type = 'step_completed'),
+  1,
+  'an identical completed-step retry does not duplicate its event'
+);
+select throws_ok(
+  $$select private.complete_execution_step_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '50000000-0000-4000-8000-000000000120',
+    'Conflicting retry output.',
+    '{"messageKey":"step:research:result:1","stepId":"50000000-0000-4000-8000-000000000120","senderKind":"agent","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"result","content":"Conflicting retry output.","summary":"Conflicting output.","metadata":{"revision":1}}'::jsonb
+  )$$,
+  '55000',
+  'completed step retry conflicts',
+  'a conflicting completed-step retry cannot overwrite its accepted result'
+);
+select is(
+  (select output from public.run_steps where id = '50000000-0000-4000-8000-000000000120'),
+  'Primary evidence dated 2026-08-24.',
+  'a conflicting completed-step retry leaves the accepted output unchanged'
+);
+
+update public.runs set status = 'pause_requested'
+where id = '60000000-0000-4000-8000-000000000120';
+select throws_ok(
+  $$select private.append_execution_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '{"messageKey":"pause:append","stepId":null,"senderKind":"system","senderAgentId":null,"recipientAgentIds":[],"messageType":"handoff","content":"This must not append while paused.","summary":"Paused.","metadata":{}}'::jsonb
+  )$$,
+  '55000',
+  'execution run is not active',
+  'a pause request fences collaboration appends'
+);
+select throws_ok(
+  $$select private.complete_execution_step_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '50000000-0000-4000-8000-000000000120',
+    'Paused overwrite.',
+    '{"messageKey":"pause:step","stepId":"50000000-0000-4000-8000-000000000120","senderKind":"agent","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"result","content":"Paused overwrite.","summary":"Paused.","metadata":{}}'::jsonb
+  )$$,
+  '55000',
+  'execution run is not active',
+  'a pause request fences collaboration step completion'
+);
+select is(
+  (select output from public.run_steps where id = '50000000-0000-4000-8000-000000000120'),
+  'Primary evidence dated 2026-08-24.',
+  'a pause request leaves accepted step output unchanged'
+);
+
+update public.runs set status = 'cancel_requested'
+where id = '60000000-0000-4000-8000-000000000120';
+select throws_ok(
+  $$select private.complete_execution_run_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    'Cancelled final output.',
+    '{"messageKey":"run:cancelled-final","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"final","content":"Cancelled final output.","summary":"Cancelled.","metadata":{}}'::jsonb
+  )$$,
+  '55000',
+  'execution run is not active',
+  'a cancel request fences collaboration Run completion'
+);
+select is(
+  (select status from public.runs where id = '60000000-0000-4000-8000-000000000120'),
+  'cancel_requested',
+  'a final retry cannot change a cancel request to completed'
+);
+
+update public.runs set status = 'running'
+where id = '60000000-0000-4000-8000-000000000120';
 
 select lives_ok(
   $$select private.complete_execution_run_with_message(
@@ -210,6 +299,49 @@ select is(
   (select count(*)::integer from public.run_messages where run_id = '60000000-0000-4000-8000-000000000120' and message_key = 'run:final'),
   1,
   'the completed Run has its final message'
+);
+select lives_ok(
+  $$select private.complete_execution_run_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    'Final answer cites the primary evidence.',
+    '{"messageKey":"run:final","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"final","content":"Final answer cites the primary evidence.","summary":"Final answer ready.","metadata":{}}'::jsonb
+  )$$,
+  'an identical completed-Run retry is harmless'
+);
+select is(
+  (select count(*)::integer from public.run_events where run_id = '60000000-0000-4000-8000-000000000120' and event_type = 'run_completed'),
+  1,
+  'an identical completed-Run retry does not duplicate its event'
+);
+select throws_ok(
+  $$select private.complete_execution_run_with_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    'Conflicting final output.',
+    '{"messageKey":"run:final","stepId":null,"senderKind":"coordinator","senderAgentId":"20000000-0000-4000-8000-000000000120","recipientAgentIds":[],"messageType":"final","content":"Conflicting final output.","summary":"Conflicting final.","metadata":{}}'::jsonb
+  )$$,
+  '55000',
+  'completed run retry conflicts',
+  'a conflicting completed-Run retry cannot overwrite its accepted output'
+);
+select is(
+  (select final_output from public.runs where id = '60000000-0000-4000-8000-000000000120'),
+  'Final answer cites the primary evidence.',
+  'a conflicting completed-Run retry leaves final output unchanged'
+);
+select throws_ok(
+  $$select private.append_execution_message(
+    '70000000-0000-4000-8000-000000000120',
+    '90000000-0000-4000-8000-000000000120',
+    '60000000-0000-4000-8000-000000000120',
+    '{"messageKey":"completed:append","stepId":null,"senderKind":"system","senderAgentId":null,"recipientAgentIds":[],"messageType":"handoff","content":"This must not append after completion.","summary":"Completed.","metadata":{}}'::jsonb
+  )$$,
+  '55000',
+  'execution run is not active',
+  'a completed Run fences further collaboration appends'
 );
 
 update public.queue_items

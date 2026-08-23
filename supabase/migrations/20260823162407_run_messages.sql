@@ -87,6 +87,9 @@ begin
   if not found or v_run.id <> p_run_id then
     raise exception 'execution run not found' using errcode = '55000';
   end if;
+  if v_run.status not in ('planning', 'ready', 'running', 'synthesizing') then
+    raise exception 'execution run is not active' using errcode = '55000';
+  end if;
   if jsonb_typeof(p_message) is distinct from 'object' then
     raise exception 'execution message must be an object' using errcode = '23514';
   end if;
@@ -126,6 +129,7 @@ declare
   v_claim public.queue_items;
   v_run public.runs;
   v_step public.run_steps;
+  v_existing_message public.run_messages;
 begin
   select * into v_claim from public.queue_items where id = p_queue_item_id for update;
   if not found
@@ -140,6 +144,9 @@ begin
   if not found or v_run.id <> p_run_id then
     raise exception 'execution run not found' using errcode = '55000';
   end if;
+  if v_run.status not in ('planning', 'ready', 'running', 'synthesizing') then
+    raise exception 'execution run is not active' using errcode = '55000';
+  end if;
   if length(btrim(coalesce(p_output, ''))) = 0 then
     raise exception 'completed step output is required' using errcode = '23514';
   end if;
@@ -153,11 +160,42 @@ begin
   where id = p_step_id and run_id = v_run.id and owner_id = v_run.owner_id for update;
   if not found then raise exception 'execution step not found' using errcode = '55000'; end if;
 
-  update public.run_steps set status = 'completed', output = p_output, updated_at = now()
-  where id = v_step.id;
-  insert into public.run_events (owner_id, run_id, step_id, event_type, payload)
-  values (v_run.owner_id, v_run.id, v_step.id, 'step_completed',
-    jsonb_build_object('stepId', v_step.plan_step_key));
+  select * into v_existing_message from public.run_messages
+  where run_id = v_run.id and message_key = p_message ->> 'messageKey'
+  for update;
+
+  if found then
+    if v_step.status = 'completed'
+      and v_step.output is not distinct from p_output
+      and v_existing_message.step_id = v_step.id
+      and v_existing_message.sender_kind = p_message ->> 'senderKind'
+      and v_existing_message.sender_agent_id is not distinct from nullif(p_message ->> 'senderAgentId', '')::uuid
+      and v_existing_message.recipient_agent_ids = coalesce(array(select jsonb_array_elements_text(coalesce(p_message -> 'recipientAgentIds', '[]'::jsonb))::uuid), '{}'::uuid[])
+      and v_existing_message.message_type = p_message ->> 'messageType'
+      and v_existing_message.content = p_message ->> 'content'
+      and v_existing_message.summary = p_message ->> 'summary'
+      and v_existing_message.metadata = coalesce(p_message -> 'metadata', '{}'::jsonb)
+    then return;
+    end if;
+    raise exception 'completed step retry conflicts' using errcode = '55000';
+  end if;
+
+  if v_step.status = 'completed' then
+    if v_step.output is distinct from p_output then
+      raise exception 'completed step retry conflicts' using errcode = '55000';
+    end if;
+    insert into public.run_messages (
+      owner_id, run_id, step_id, message_key, sender_kind, sender_agent_id,
+      recipient_agent_ids, message_type, content, summary, metadata
+    ) values (
+      v_run.owner_id, v_run.id, v_step.id, p_message ->> 'messageKey',
+      p_message ->> 'senderKind', nullif(p_message ->> 'senderAgentId', '')::uuid,
+      coalesce(array(select jsonb_array_elements_text(coalesce(p_message -> 'recipientAgentIds', '[]'::jsonb))::uuid), '{}'::uuid[]),
+      p_message ->> 'messageType', p_message ->> 'content', p_message ->> 'summary',
+      coalesce(p_message -> 'metadata', '{}'::jsonb)
+    );
+    return;
+  end if;
 
   insert into public.run_messages (
     owner_id, run_id, step_id, message_key, sender_kind, sender_agent_id,
@@ -168,7 +206,13 @@ begin
     coalesce(array(select jsonb_array_elements_text(coalesce(p_message -> 'recipientAgentIds', '[]'::jsonb))::uuid), '{}'::uuid[]),
     p_message ->> 'messageType', p_message ->> 'content', p_message ->> 'summary',
     coalesce(p_message -> 'metadata', '{}'::jsonb)
-  ) on conflict (run_id, message_key) do nothing;
+  );
+
+  update public.run_steps set status = 'completed', output = p_output, updated_at = now()
+  where id = v_step.id;
+  insert into public.run_events (owner_id, run_id, step_id, event_type, payload)
+  values (v_run.owner_id, v_run.id, v_step.id, 'step_completed',
+    jsonb_build_object('stepId', v_step.plan_step_key));
 end;
 $$;
 
@@ -184,7 +228,7 @@ as $$
 declare
   v_claim public.queue_items;
   v_run public.runs;
-  v_was_completed boolean;
+  v_existing_message public.run_messages;
 begin
   select * into v_claim from public.queue_items where id = p_queue_item_id for update;
   if not found
@@ -199,9 +243,6 @@ begin
   if not found or v_run.id <> p_run_id then
     raise exception 'execution run not found' using errcode = '55000';
   end if;
-  if v_run.status in ('failed', 'cancelled') then
-    raise exception 'execution run cannot complete' using errcode = '55000';
-  end if;
   if length(btrim(coalesce(p_output, ''))) = 0 then
     raise exception 'final output is required' using errcode = '23514';
   end if;
@@ -209,18 +250,45 @@ begin
     raise exception 'execution message must be an object' using errcode = '23514';
   end if;
 
-  v_was_completed := v_run.status = 'completed';
-  update public.runs set
-    status = 'completed',
-    final_output = p_output,
-    version = case when v_was_completed then version else version + 1 end,
-    completed_at = coalesce(completed_at, now()),
-    updated_at = now()
-  where id = v_run.id and owner_id = v_run.owner_id;
+  select * into v_existing_message from public.run_messages
+  where run_id = v_run.id and message_key = p_message ->> 'messageKey'
+  for update;
 
-  if not v_was_completed then
-    insert into public.run_events (owner_id, run_id, event_type, payload)
-    values (v_run.owner_id, v_run.id, 'run_completed', jsonb_build_object('status', 'completed'));
+  if v_run.status = 'completed' then
+    if v_run.final_output is not distinct from p_output
+      and found
+      and v_existing_message.step_id is not distinct from nullif(p_message ->> 'stepId', '')::uuid
+      and v_existing_message.sender_kind = p_message ->> 'senderKind'
+      and v_existing_message.sender_agent_id is not distinct from nullif(p_message ->> 'senderAgentId', '')::uuid
+      and v_existing_message.recipient_agent_ids = coalesce(array(select jsonb_array_elements_text(coalesce(p_message -> 'recipientAgentIds', '[]'::jsonb))::uuid), '{}'::uuid[])
+      and v_existing_message.message_type = p_message ->> 'messageType'
+      and v_existing_message.content = p_message ->> 'content'
+      and v_existing_message.summary = p_message ->> 'summary'
+      and v_existing_message.metadata = coalesce(p_message -> 'metadata', '{}'::jsonb)
+    then return;
+    end if;
+    if v_run.final_output is not distinct from p_output and not found then
+      insert into public.run_messages (
+        owner_id, run_id, step_id, message_key, sender_kind, sender_agent_id,
+        recipient_agent_ids, message_type, content, summary, metadata
+      ) values (
+        v_run.owner_id, v_run.id, nullif(p_message ->> 'stepId', '')::uuid,
+        p_message ->> 'messageKey', p_message ->> 'senderKind',
+        nullif(p_message ->> 'senderAgentId', '')::uuid,
+        coalesce(array(select jsonb_array_elements_text(coalesce(p_message -> 'recipientAgentIds', '[]'::jsonb))::uuid), '{}'::uuid[]),
+        p_message ->> 'messageType', p_message ->> 'content', p_message ->> 'summary',
+        coalesce(p_message -> 'metadata', '{}'::jsonb)
+      );
+      return;
+    end if;
+    raise exception 'completed run retry conflicts' using errcode = '55000';
+  end if;
+
+  if v_run.status not in ('planning', 'ready', 'running', 'synthesizing') then
+    raise exception 'execution run is not active' using errcode = '55000';
+  end if;
+  if found then
+    raise exception 'completed run retry conflicts' using errcode = '55000';
   end if;
 
   insert into public.run_messages (
@@ -233,7 +301,18 @@ begin
     coalesce(array(select jsonb_array_elements_text(coalesce(p_message -> 'recipientAgentIds', '[]'::jsonb))::uuid), '{}'::uuid[]),
     p_message ->> 'messageType', p_message ->> 'content', p_message ->> 'summary',
     coalesce(p_message -> 'metadata', '{}'::jsonb)
-  ) on conflict (run_id, message_key) do nothing;
+  );
+
+  update public.runs set
+    status = 'completed',
+    final_output = p_output,
+    version = version + 1,
+    completed_at = coalesce(completed_at, now()),
+    updated_at = now()
+  where id = v_run.id and owner_id = v_run.owner_id;
+
+  insert into public.run_events (owner_id, run_id, event_type, payload)
+  values (v_run.owner_id, v_run.id, 'run_completed', jsonb_build_object('status', 'completed'));
 end;
 $$;
 
