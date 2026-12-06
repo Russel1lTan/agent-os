@@ -19,6 +19,7 @@ export default defineConfig({
   test: {
     projects: [
       {
+        extends: true,
         test: {
           name: "core",
           environment: "node",
@@ -30,6 +31,7 @@ export default defineConfig({
         },
       },
       {
+        extends: true,
         test: {
           name: "database-integration",
           environment: "node",
