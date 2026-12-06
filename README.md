@@ -1,8 +1,23 @@
 # Agent OS
 
+[![CI](https://github.com/Russel1lTan/agent-os/actions/workflows/ci.yml/badge.svg)](https://github.com/Russel1lTan/agent-os/actions/workflows/ci.yml)
+
 Agent OS is a full-stack platform for defining reusable AI agents, combining them into teams, and running multi-step tasks that a Coordinator agent plans, delegates, reviews and synthesises.
 
 **Stack:** TypeScript · Next.js · Supabase (PostgreSQL, RLS, pgTAP) · OpenAI API · Vitest · Playwright · GitHub Actions
+
+
+![Coordinator and agents collaborating on a run](docs/screenshots/collaboration.png)
+
+<table><tr>
+<td><img src="docs/screenshots/timeline.png" alt="Run timeline with token budget"></td>
+<td><img src="docs/screenshots/teams.png" alt="Team builder"></td>
+</tr><tr>
+<td align="center">Run timeline and token budget</td>
+<td align="center">Team builder</td>
+</tr></table>
+
+*Screenshots are from the credential-free demo mode.*
 
 ## What it does
 
