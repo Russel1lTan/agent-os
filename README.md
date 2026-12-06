@@ -16,7 +16,7 @@ Agent OS is a full-stack platform for defining reusable AI agents, combining the
 <td align="center">Team builder</td>
 </tr></table>
 
-_Screenshots are from the credential-free demo mode._
+_Recorded in the credential-free demo mode: a task goes to a two-agent team, and the Coordinator plans, delegates, requests one revision and synthesises the final brief._
 
 ## What it does
 
