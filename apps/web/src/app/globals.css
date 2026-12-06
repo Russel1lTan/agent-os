@@ -233,6 +233,9 @@ a {
   padding: 12px 4px;
   border-bottom: 1px solid var(--line);
 }
+.run-history-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
 .definition-avatar {
   display: grid;
   place-items: center;
@@ -849,6 +852,12 @@ a {
   .row-actions {
     grid-column: 2;
     justify-content: flex-start;
+  }
+  .run-history-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .run-history-row .row-actions {
+    grid-column: 1 / -1;
   }
   .row-actions a,
   .row-actions button {

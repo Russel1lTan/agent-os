@@ -82,7 +82,7 @@ export function RunHistory({
       ) : (
         <div className="definition-list">
           {items.map((item) => (
-            <article className="definition-row" key={item.id}>
+            <article className="definition-row run-history-row" key={item.id}>
               <div className="definition-copy">
                 <strong>{item.goal}</strong>
                 <span>
