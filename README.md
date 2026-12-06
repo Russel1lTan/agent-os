@@ -6,7 +6,6 @@ Agent OS is a full-stack platform for defining reusable AI agents, combining the
 
 **Stack:** TypeScript · Next.js · Supabase (PostgreSQL, RLS, pgTAP) · OpenAI API · Vitest · Playwright · GitHub Actions
 
-
 ![Coordinator and agents collaborating on a run](docs/screenshots/collaboration.png)
 
 <table><tr>
@@ -17,7 +16,7 @@ Agent OS is a full-stack platform for defining reusable AI agents, combining the
 <td align="center">Team builder</td>
 </tr></table>
 
-*Screenshots are from the credential-free demo mode.*
+_Screenshots are from the credential-free demo mode._
 
 ## What it does
 
@@ -45,6 +44,7 @@ tests/e2e/        Playwright browser workflows
 ```
 
 Security boundaries:
+
 - Database and OpenAI credentials stay server-side, in the worker only. The browser never receives them.
 - Row-level security keeps each owner's data isolated.
 - The message log can only be appended to, through a privileged database function.
