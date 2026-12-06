@@ -6,7 +6,7 @@ Agent OS is a full-stack platform for defining reusable AI agents, combining the
 
 **Stack:** TypeScript · Next.js · Supabase (PostgreSQL, RLS, pgTAP) · OpenAI API · Vitest · Playwright · GitHub Actions
 
-![Coordinator and agents collaborating on a run](docs/screenshots/collaboration.png)
+![Agent OS walkthrough: create a task, watch the Coordinator plan, delegate, review and synthesise, then inspect the timeline](docs/screenshots/demo.gif)
 
 <table><tr>
 <td><img src="docs/screenshots/timeline.png" alt="Run timeline with token budget"></td>
