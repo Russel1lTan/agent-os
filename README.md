@@ -53,6 +53,18 @@ Security boundaries:
 
 The CI pipeline runs these steps on every push: format check, lint, type check, unit and integration tests (Vitest, real Postgres), pgTAP database tests, build, a worker smoke test, then Playwright end-to-end tests.
 
+## How it was built
+
+This is a solo project, built with AI coding agents. My part was:
+
+- the product design and architecture;
+- the design specs and implementation plans in `docs/`;
+- the security model (database row-level security and server-only secrets);
+- the test strategy;
+- reviewing and accepting every change.
+
+The agents wrote most of the code against those specs. CI enforces every quality gate.
+
 ## Run it locally
 
 Requires Node 24+, npm 11+ and Docker (for local Supabase).
